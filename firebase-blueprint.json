@@ -1,0 +1,303 @@
+{
+  "entities": {
+    "UserDocument": {
+      "title": "UserDocument",
+      "description": "Uploaded user attachment (ID card, certificate, license, contract)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "number" },
+        "dataUrl": { "type": "string" },
+        "uploadedAt": { "type": "string" },
+        "category": { "type": "string" }
+      },
+      "required": ["id", "name", "mimeType", "uploadedAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "User account for staff, rescue volunteers, and administrators",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "username": { "type": "string" },
+        "password": { "type": "string" },
+        "passwordHash": { "type": "string" },
+        "passwordDisabled": { "type": "boolean" },
+        "fullName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ROLE_SUPER_ADMIN", "ROLE_ADMIN", "ROLE_MANAGER", "ROLE_EMPLOYEE", "ROLE_VOLUNTEER", "admin", "manager", "user", "employee", "volunteer"] },
+        "permissions": { "type": "array", "items": { "type": "string" } },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "position": { "type": "string" },
+        "employeeCode": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "profileImage": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "is_active": { "type": "boolean" },
+        "account_locked": { "type": "boolean" },
+        "login_attempt": { "type": "number" },
+        "password_changed": { "type": "boolean" },
+        "passwordUpdatedAt": { "type": "string" },
+        "refresh_token": { "type": "string" },
+        "last_login": { "type": "string" },
+        "last_logout": { "type": "string" },
+        "startDate": { "type": "string" },
+        "membershipExpiryDate": { "type": "string" },
+        "documents": {
+          "type": "array",
+          "items": { "$ref": "#/entities/UserDocument" }
+        },
+        "lastLoginAt": { "type": "string" },
+        "lastLoginIp": { "type": "string" },
+        "lastLoginDevice": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "created_at": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["id", "username", "fullName", "role", "departmentId", "departmentName"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Organizational department or unit",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" },
+        "color": { "type": "string" },
+        "description": { "type": "string" },
+        "lineNotifyToken": { "type": "string" },
+        "notifyOnCheckIn": { "type": "boolean" },
+        "notifyOnCheckOut": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "code"]
+    },
+    "WorkLocation": {
+      "title": "WorkLocation",
+      "description": "Designated operational work location and geofence checkpoint",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "address": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "responsibleDepartmentId": { "type": "string" },
+        "responsibleDepartmentName": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "latitude", "longitude", "radiusMeters"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Check-in and check-out attendance records with GPS, photo, device, IP, and QR code",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "clientRecordId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userRole": { "type": "string", "enum": ["ROLE_SUPER_ADMIN", "ROLE_ADMIN", "ROLE_MANAGER", "ROLE_EMPLOYEE", "ROLE_VOLUNTEER", "admin", "manager", "user", "employee", "volunteer"] },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "type": { "type": "string", "enum": ["check_in", "check_out"] },
+        "timestamp": { "type": "string" },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "photo": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "locationName": { "type": "string" },
+        "address": { "type": "string" },
+        "workLocationId": { "type": "string" },
+        "workLocationName": { "type": "string" },
+        "isWithinGeofence": { "type": "boolean" },
+        "distanceFromLocationMeters": { "type": "number" },
+        "deviceOs": { "type": "string" },
+        "deviceInfo": { "type": "string" },
+        "userAgent": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "qrVerificationCode": { "type": "string" },
+        "note": { "type": "string" },
+        "isOfflineRecord": { "type": "boolean" },
+        "lineNotificationStatus": { "type": "string" },
+        "lineTargetDepartment": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "userName", "type", "timestamp", "date", "time"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global application and organization settings",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "appName": { "type": "string" },
+        "organizationName": { "type": "string" },
+        "requirePhoto": { "type": "boolean" },
+        "requireGeofence": { "type": "boolean" },
+        "defaultGeofenceRadiusMeters": { "type": "number" },
+        "lineChannelAccessToken": { "type": "string" },
+        "allowOfflineMode": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "appName", "organizationName"]
+    },
+    "LineNotificationLog": {
+      "title": "LineNotificationLog",
+      "description": "Log of LINE notifications dispatched or simulated",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "recordId": { "type": "string" },
+        "userName": { "type": "string" },
+        "type": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "status": { "type": "string" },
+        "responseDetails": { "type": "string" }
+      },
+      "required": ["id", "recordId", "userName", "type", "timestamp", "status"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Enterprise audit log of security, authentication, attendance, and administrative actions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "action": { "type": "string" },
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "actorName": { "type": "string" },
+        "role": { "type": "string" },
+        "targetId": { "type": "string" },
+        "targetName": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "userAgent": { "type": "string" },
+        "device": { "type": "string" },
+        "status": { "type": "string", "enum": ["success", "failure"] },
+        "reason": { "type": "string" },
+        "details": { "type": "string" }
+      },
+      "required": ["id", "timestamp", "action", "status"]
+    },
+    "BackupSnapshot": {
+      "title": "BackupSnapshot",
+      "description": "JSON database backup manifest and snapshot stored in Cloud Firestore",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "projectId": { "type": "string" },
+        "databaseId": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "totalUsers": { "type": "number" },
+        "totalLocations": { "type": "number" },
+        "totalDepartments": { "type": "number" },
+        "totalAttendance": { "type": "number" },
+        "isChunked": { "type": "boolean" },
+        "totalChunks": { "type": "number" },
+        "jsonBackup": { "type": "string" }
+      },
+      "required": ["id", "title", "createdAt"]
+    },
+    "SystemBackup": {
+      "title": "SystemBackup",
+      "description": "Scheduled daily (00:00 GMT+7) and manual backup metadata stored in Cloud Firestore system_backup collection (>= 365 days retention)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["daily", "manual", "snapshot"] },
+        "createdAt": { "type": "string" },
+        "thaiDate": { "type": "string" },
+        "projectId": { "type": "string" },
+        "databaseId": { "type": "string" },
+        "totalBytes": { "type": "number" },
+        "chunkCount": { "type": "number" }
+      },
+      "required": ["id", "type", "createdAt"]
+    },
+    "SyncMeta": {
+      "title": "SyncMeta",
+      "description": "Lightweight real-time sync version document minimizing Firestore read quota",
+      "type": "object",
+      "properties": {
+        "version": { "type": "number" },
+        "lastModified": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["version", "updatedAt"]
+    },
+    "HealthProbe": {
+      "title": "HealthProbe",
+      "description": "Lightweight health connectivity document",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Collection of all system users (staff, volunteers, managers, admins)"
+    },
+    "/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Collection of organization departments"
+    },
+    "/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/WorkLocation" },
+      "description": "Collection of designated work stations and geofence locations"
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Collection of check-in and check-out logs"
+    },
+    "/settings/{settingsId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "Global system settings document"
+    },
+    "/lineLogs/{logId}": {
+      "schema": { "$ref": "#/entities/LineNotificationLog" },
+      "description": "Collection of LINE notification logs"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Collection of enterprise audit logs"
+    },
+    "/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupSnapshot" },
+      "description": "Permanent JSON backup snapshots stored in Cloud Firestore"
+    },
+    "/backups/{backupId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/BackupSnapshot" },
+      "description": "Chunked payload pieces for large database backups"
+    },
+    "/system_backup/{backupId}": {
+      "schema": { "$ref": "#/entities/SystemBackup" },
+      "description": "Daily (00:00 GMT+7) and manual backup manifest index (>= 365 days retention)"
+    },
+    "/_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/SyncMeta" },
+      "description": "Lightweight metadata version tracker for quota-efficient sync"
+    },
+    "/_health/{docId}": {
+      "schema": { "$ref": "#/entities/HealthProbe" },
+      "description": "Read-only connection probe document"
+    }
+  }
+}
