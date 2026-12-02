@@ -317,11 +317,23 @@ function stripSensitiveUser(user: User): User {
     password: _pw,
     passwordHash: _pwh,
     refresh_token: _rt,
+    faceTemplate: _ft,
+    biometricCredentials: _bc,
     ...rest
   } = user;
   const role = normalizeRole(rest.role, rest.position);
   const isActive = rest.is_active !== undefined ? Boolean(rest.is_active) : rest.status !== 'inactive';
   const hasPassword = Boolean(!rest.passwordDisabled && user.passwordHash);
+  const faceCentroid = user.faceTemplate?.centroid;
+  const hasFaceId = Boolean(Array.isArray(faceCentroid) && faceCentroid.length >= 32);
+  const creds = Array.isArray(user.biometricCredentials) ? user.biometricCredentials : [];
+  const biometricDevices = creds.map((c) => ({
+    id: c.id,
+    deviceLabel: c.deviceLabel,
+    createdAt: c.createdAt,
+    lastUsedAt: c.lastUsedAt,
+  }));
+
   return {
     ...rest,
     role,
@@ -334,6 +346,11 @@ function stripSensitiveUser(user: User): User {
     hasPassword,
     passwordPolicy: hasPassword ? 'bcrypt-12' : 'disabled',
     passwordUpdatedAt: rest.passwordUpdatedAt || rest.updated_at || rest.updatedAt || '',
+    hasFaceId,
+    faceEnrolledAt: hasFaceId ? (user.faceTemplate?.enrolledAt || user.faceTemplate?.updatedAt || '') : '',
+    hasFingerprint: creds.length > 0,
+    fingerprintCount: creds.length,
+    biometricDevices,
     last_login: rest.last_login || rest.lastLoginAt || '',
     last_logout: rest.last_logout || '',
     created_at: rest.created_at || rest.createdAt || '',
@@ -1134,14 +1151,14 @@ const defaultLocations: WorkLocation[] = [
   { ...MANDATORY_CHECKIN_LOCATION },
   {
     id: 'loc_kongpho',
-    name: 'จุดโค้งโพธิ์ มูลนิธิร่วมกศลสมุทรปราการ (กู้ชีพ-กู้ภัย บัวหลวง)',
+    name: 'จุดโค้งโพธิ์ มูลนิธิร่วมกุศล สมุทรปราการ (กู้ชีพ-กู้ภัย บัวหลวง)',
     code: 'LOC-KONGPHO',
     address: '(โค้งโพธิ์)ถนนสุขุมวิท, สมุทรปราการ, ตำบลปากน้ำ, เทศบาลนครสมุทรปราการ, อำเภอเมืองสมุทรปราการ, จังหวัดสมุทรปราการ, 10290, ประเทศไทย',
     latitude: 13.5753313,
     longitude: 100.6046009,
     radiusMeters: 200,
     departmentId: 'all',
-    departmentName: 'ทุกแผนก(ใช้ร่วมกัน)',
+    departmentName: 'ทุกแผนก (ใช้ร่วมกัน)',
     isActive: true,
     createdAt: '2026-01-02T08:00:00.000Z',
   },
@@ -1154,7 +1171,7 @@ const defaultLocations: WorkLocation[] = [
     longitude: 100.6133544,
     radiusMeters: 200,
     departmentId: 'all',
-    departmentName: 'ทุกแผนก(ใช้ร่วมกัน)',
+    departmentName: 'ทุกแผนก (ใช้ร่วมกัน)',
     isActive: true,
     createdAt: '2026-01-03T08:00:00.000Z',
   },
@@ -1167,7 +1184,7 @@ const defaultLocations: WorkLocation[] = [
     longitude: 100.6391778,
     radiusMeters: 200,
     departmentId: 'all',
-    departmentName: 'ทุกแผนก(ใช้ร่วมกัน)',
+    departmentName: 'ทุกแผนก (ใช้ร่วมกัน)',
     isActive: true,
     createdAt: '2026-01-04T08:00:00.000Z',
   },
@@ -1180,7 +1197,7 @@ const defaultLocations: WorkLocation[] = [
     longitude: 100.6629486,
     radiusMeters: 200,
     departmentId: 'all',
-    departmentName: 'ทุกแผนก(ใช้ร่วมกัน)',
+    departmentName: 'ทุกแผนก (ใช้ร่วมกัน)',
     isActive: true,
     createdAt: '2026-01-05T08:00:00.000Z',
   },
@@ -1220,7 +1237,7 @@ let needsFirestoreAuthSync = false;
 let pendingV3ResaltSeedHash: string | null = null;
 
 const defaultSettings: SystemSettings = {
-  companyName: 'Smart Rescue & Organization Attendance',
+  companyName: 'มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง)',
   defaultLineToken: process.env.LINE_NOTIFY_TOKEN || '',
   enableLineNotifications: true,
   standardCheckInTime: '08:30',
@@ -2100,9 +2117,18 @@ let db: DatabaseData = loadDatabase();
 async function sendLineNotification(
   message: string,
   departmentId?: string,
-  imageThumbnailUrl?: string
+  imageThumbnailUrl?: string,
+  explicitUserName?: string
 ): Promise<{ success: boolean; simulated: boolean; details: string; departmentName?: string }> {
   let departmentName = 'ส่วนกลาง / ทุกแผนก';
+  const parsedUserName =
+    explicitUserName ||
+    message
+      .split('\n')
+      .find((line) => line.startsWith('👤 ผู้ลงเวลา:'))
+      ?.replace('👤 ผู้ลงเวลา:', '')
+      .trim() ||
+    'ผู้ใช้งาน';
   try {
     let token = '';
 
@@ -2129,7 +2155,7 @@ async function sendLineNotification(
         recipientDepartment: departmentName,
         tokenUsed: 'โหมดจำลอง (ยังไม่ได้ใส่ Token)',
         type: message.includes('ออกงาน') ? 'check_out' : 'check_in',
-        userName: message.split('\n')[1]?.replace('👤 ผู้ลงเวลา: ', '') || 'ผู้ใช้งาน',
+        userName: parsedUserName,
         message,
         status: 'simulated',
         responseDetails: 'จำลองสำเร็จ (ใส่ Token ในเมนูตั้งค่า LINE หรือ แผนก เพื่อส่งเข้ากลุ่ม LINE จริง)',
@@ -2168,7 +2194,7 @@ async function sendLineNotification(
       recipientDepartment: departmentName,
       tokenUsed: token.substring(0, 4) + '****' + token.substring(token.length - 4),
       type: message.includes('ออกงาน') ? 'check_out' : 'check_in',
-      userName: message.split('\n')[1]?.replace('👤 ผู้ลงเวลา: ', '') || 'ผู้ใช้งาน',
+      userName: parsedUserName,
       message,
       status: isSuccess ? 'sent' : 'failed',
       responseDetails: JSON.stringify(resJson),
@@ -2308,7 +2334,10 @@ async function startServer() {
       'Access-Control-Allow-Headers',
       'Content-Type, Authorization, Cache-Control, Pragma, Expires, X-Requested-With, Origin, Accept'
     );
-    res.setHeader('Permissions-Policy', 'camera=*, geolocation=*, microphone=()');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=*, geolocation=*, microphone=(), publickey-credentials-get=*, publickey-credentials-create=*'
+    );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -2466,8 +2495,7 @@ async function startServer() {
         return (
           (role === 'ROLE_SUPER_ADMIN' || role === 'ROLE_ADMIN') &&
           u.is_active !== false &&
-          u.status !== 'inactive' &&
-          !u.passwordDisabled
+          u.status !== 'inactive'
         );
       })
       .sort((a, b) => {
@@ -2482,8 +2510,44 @@ async function startServer() {
         role: normalizeRole(u.role, u.position),
         position: u.position || getRoleLabelThai(normalizeRole(u.role, u.position)),
         employeeCode: u.employeeCode || '',
+        hasFaceId: Boolean(u.faceTemplate?.centroid?.length),
+        hasFingerprint: Boolean(Array.isArray(u.biometricCredentials) && u.biometricCredentials.length > 0),
       }));
     res.json(admins);
+  });
+
+  // Public non-PII full active account directory for Admins, Employees, and Volunteers (no phone/secrets)
+  app.get('/api/auth/accounts-directory', (req: Request, res: Response) => {
+    const roleOrder: Record<Role, number> = {
+      ROLE_SUPER_ADMIN: 0,
+      ROLE_ADMIN: 1,
+      ROLE_MANAGER: 2,
+      ROLE_EMPLOYEE: 3,
+      ROLE_VOLUNTEER: 4,
+    };
+    const entries = db.users
+      .filter((u) => u.is_active !== false && u.status !== 'inactive')
+      .map((u) => {
+        const role = normalizeRole(u.role, u.position);
+        return {
+          id: u.id,
+          username: u.username,
+          fullName: u.fullName,
+          role,
+          departmentId: u.departmentId || 'dep_general',
+          departmentName: u.departmentName || 'ทั่วไป',
+          position: u.position || getRoleLabelThai(role),
+          employeeCode: u.employeeCode || '',
+          hasFaceId: Boolean(u.faceTemplate?.centroid?.length),
+          hasFingerprint: Boolean(Array.isArray(u.biometricCredentials) && u.biometricCredentials.length > 0),
+        };
+      })
+      .sort((a, b) => {
+        const rankDiff = (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9);
+        if (rankDiff !== 0) return rankDiff;
+        return a.fullName.localeCompare(b.fullName, 'th');
+      });
+    res.json(entries);
   });
 
   // 1.0 Real-Time Instant Sync-Check (triggers throttled non-blocking cloud meta check without gRPC Listen streams)
@@ -2606,6 +2670,245 @@ async function startServer() {
     return false;
   };
 
+  // Priority-ranked user identifier matcher (username > id > employeeCode > fullName > firstName > phoneDigits)
+  const findMatchingUserInList = (userList: User[], rawIdentifierInput: string): User | undefined => {
+    const rawIden = normalizeIdentifierText(rawIdentifierInput);
+    if (!rawIden) return undefined;
+    const lowerIdentifier = rawIden.toLowerCase();
+    const compactIdentifier = rawIden.replace(/\s+/g, '').toLowerCase();
+    const compactNoParensIdentifier = rawIden.replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
+    const digitsIdentifier = rawIden.replace(/\D/g, '');
+
+    let bestUser: User | undefined;
+    let bestScore = 0;
+
+    for (const u of userList) {
+      const uId = normalizeIdentifierText(u.id).toLowerCase();
+      const uName = normalizeIdentifierText(u.username).toLowerCase();
+      const empCode = normalizeIdentifierText(u.employeeCode).toLowerCase();
+      const rawFull = normalizeIdentifierText(u.fullName);
+      const fullCompact = rawFull.replace(/\s+/g, '').toLowerCase();
+      const fullCompactNoParens = rawFull.replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
+      const strippedFull = stripThaiHonorific(rawFull);
+      const strippedCompact = strippedFull.replace(/\s+/g, '').toLowerCase();
+      const strippedNoParens = strippedFull.replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
+      const firstNameLower = extractFirstName(rawFull).toLowerCase();
+      const phoneDigits = String(u.phoneNumber || '').replace(/\D/g, '');
+
+      const legacyAliasMatch =
+        (uId === 'usr_admin' && (lowerIdentifier === 'kritpipat' || lowerIdentifier === 'admin')) ||
+        (uId === 'usr_001_sataporn' && lowerIdentifier === 'sataporn') ||
+        (uId === 'usr_003_aleena' && lowerIdentifier === 'aleena');
+
+      let score = 0;
+      if (uName !== '' && uName === lowerIdentifier) {
+        score = 100;
+      } else if (legacyAliasMatch) {
+        score = 98;
+      } else if (uId !== '' && uId === lowerIdentifier) {
+        score = 95;
+      } else if (empCode !== '' && empCode === lowerIdentifier) {
+        score = 90;
+      } else if (compactIdentifier !== '' && (fullCompact === compactIdentifier || strippedCompact === compactIdentifier)) {
+        score = 80;
+      } else if (
+        compactNoParensIdentifier !== '' &&
+        (fullCompactNoParens === compactNoParensIdentifier || strippedNoParens === compactNoParensIdentifier)
+      ) {
+        score = 70;
+      } else if (firstNameLower !== '' && compactNoParensIdentifier !== '' && firstNameLower === compactNoParensIdentifier) {
+        score = 60;
+      } else if (digitsIdentifier.length >= 6 && phoneDigits !== '' && phoneDigits === digitsIdentifier) {
+        score = 50;
+      }
+
+      if (score > 0) {
+        const activeBonus = u.is_active !== false && u.status !== 'inactive' ? 2 : 0;
+        const unlockedBonus = !u.account_locked ? 1 : 0;
+        const total = score * 10 + activeBonus + unlockedBonus;
+        if (total > bestScore) {
+          bestScore = total;
+          bestUser = u;
+        }
+      }
+    }
+    return bestUser;
+  };
+
+  const resolveUserByIdentifier = async (rawIdentifier: string): Promise<User | undefined> => {
+    const cleanId = normalizeIdentifierText(rawIdentifier);
+    if (!cleanId) return undefined;
+    const lowerIdentifier = cleanId.toLowerCase();
+
+    if (db.users.length === 0) {
+      db.users.push({ ...defaultUsers[0] });
+      saveDatabase(db);
+    } else if (
+      (lowerIdentifier === 'กริชพิพัฒน์' || lowerIdentifier === 'kritpipat' || lowerIdentifier === 'usr_admin') &&
+      !db.users.some(
+        (u) =>
+          u.username === 'กริชพิพัฒน์' ||
+          u.username?.toLowerCase() === 'kritpipat' ||
+          u.id === 'usr_admin'
+      ) &&
+      !db.deletedIds?.users?.usr_admin
+    ) {
+      db.users.unshift({ ...defaultUsers[0] });
+      saveDatabase(db);
+    }
+
+    let user = findMatchingUserInList(db.users, cleanId);
+
+    if (!user && firestoreDb && !isFirestoreQuotaActive()) {
+      try {
+        const candidateDocIds: string[] = [];
+        if (lowerIdentifier.startsWith('usr_')) candidateDocIds.push(cleanId);
+        if (lowerIdentifier === 'กริชพิพัฒน์' || lowerIdentifier === 'kritpipat' || lowerIdentifier === 'adm-001' || lowerIdentifier === '03') {
+          candidateDocIds.push('usr_admin');
+        }
+        if (lowerIdentifier === 'ศาตพร' || lowerIdentifier === 'sataporn' || lowerIdentifier === '01') {
+          candidateDocIds.push('usr_001_sataporn');
+        }
+        if (lowerIdentifier === 'อลีนา' || lowerIdentifier === 'aleena' || lowerIdentifier === '05') {
+          candidateDocIds.push('usr_003_aleena');
+        }
+
+        let cloudMatch: User | undefined;
+        for (const cid of candidateDocIds) {
+          const docSnap = await Promise.race([
+            getDoc(doc(firestoreDb, 'users', cid)),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+          ]);
+          if (docSnap && docSnap.exists()) {
+            const candidate = docSnap.data() as User;
+            if (findMatchingUserInList([candidate], cleanId)) {
+              cloudMatch = candidate;
+              break;
+            }
+          }
+        }
+
+        if (!cloudMatch && !serverFirestoreStats.permissionDenied) {
+          const byUsernameSnap = await Promise.race([
+            getDocs(query(collection(firestoreDb, 'users'), where('username', '==', lowerIdentifier), limit(2))),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+          ]);
+          if (byUsernameSnap) {
+            serverFirestoreStats.reads += Math.max(1, byUsernameSnap.size);
+            if (!byUsernameSnap.empty) {
+              const candidate = byUsernameSnap.docs[0].data() as User;
+              if (findMatchingUserInList([candidate], cleanId)) cloudMatch = candidate;
+            }
+          }
+        }
+
+        if (!cloudMatch && !serverFirestoreStats.permissionDenied) {
+          const byEmpCodeSnap = await Promise.race([
+            getDocs(query(collection(firestoreDb, 'users'), where('employeeCode', '==', cleanId), limit(2))),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+          ]);
+          if (byEmpCodeSnap) {
+            serverFirestoreStats.reads += Math.max(1, byEmpCodeSnap.size);
+            if (!byEmpCodeSnap.empty) {
+              const candidate = byEmpCodeSnap.docs[0].data() as User;
+              if (findMatchingUserInList([candidate], cleanId)) cloudMatch = candidate;
+            }
+          }
+        }
+
+        if (cloudMatch) {
+          const normalizedCloud: User = {
+            ...cloudMatch,
+            role: inferRoleFromPosition(cloudMatch.position, cloudMatch.role),
+            passwordHash:
+              cloudMatch.passwordHash && isBcryptHash(cloudMatch.passwordHash)
+                ? cloudMatch.passwordHash
+                : cloudMatch.password
+                ? hashPasswordSync(normalizePasswordText(cloudMatch.password))
+                : undefined,
+          };
+          delete normalizedCloud.password;
+          const localIdx = db.users.findIndex((u) => u.id === normalizedCloud.id);
+          if (localIdx !== -1) {
+            db.users[localIdx] = normalizedCloud;
+          } else {
+            db.users.push(normalizedCloud);
+          }
+          saveDatabase(db);
+          user = normalizedCloud;
+        }
+      } catch (cloudLookupErr) {
+        serverFirestoreStats.errors += 1;
+        if (isFirestoreQuotaError(cloudLookupErr)) {
+          noteFirestoreQuotaHit('login lookup', cloudLookupErr);
+        } else if (isFirestorePermissionError(cloudLookupErr)) {
+          serverFirestoreStats.permissionDenied = true;
+        } else {
+          console.warn('On-demand Firestore login lookup notice:', cloudLookupErr);
+        }
+      }
+    }
+
+    return user;
+  };
+
+  const issueAuthSession = (
+    req: Request,
+    res: Response,
+    user: User,
+    rememberMe: boolean,
+    methodLabel: string,
+    rateLimitKey?: string
+  ) => {
+    const clientIp = getClientIp(req);
+    const userAgent = String(req.headers['user-agent'] || '');
+    const nowIso = new Date().toISOString();
+
+    user.role = inferRoleFromPosition(user.position, user.role);
+    user.login_attempt = 0;
+    user.account_locked = false;
+    user.is_active = true;
+    user.status = 'active';
+    user.last_login = nowIso;
+    user.lastLoginAt = nowIso;
+    user.lastLoginIp = clientIp;
+    user.lastLoginDevice = parseDeviceSummary(userAgent);
+    user.updatedAt = nowIso;
+    user.updated_at = nowIso;
+
+    const token = signAccessToken(user);
+    const refreshToken = signRefreshToken(user);
+    user.refresh_token = hashTokenSha256(refreshToken);
+
+    saveDatabase(db);
+    void firestoreSet('users', user.id, user);
+
+    clearLoginRateLimit(clientIp, rateLimitKey || user.username);
+
+    appendAuditLog({
+      action: 'LOGIN_SUCCESS',
+      userId: user.id,
+      username: user.username,
+      actorName: user.fullName,
+      role: user.role,
+      ipAddress: clientIp,
+      userAgent,
+      device: user.lastLoginDevice,
+      status: 'success',
+      details: `เข้าสู่ระบบด้วย ${methodLabel} สำเร็จ (${getRoleLabelThai(user.role)}) จาก ${user.lastLoginDevice}`,
+    });
+
+    setRefreshCookie(req, res, refreshToken, rememberMe);
+
+    res.json({
+      user: stripSensitiveUser(user),
+      token,
+      expiresIn: ACCESS_TOKEN_SECONDS,
+      sessionTimeoutMs: SESSION_TIMEOUT_MS,
+      requirePasswordChange: user.password_changed === false,
+    });
+  };
+
   const handleLoginRequest = async (req: Request, res: Response) => {
     const clientIp = getClientIp(req);
     const userAgent = String(req.headers['user-agent'] || '');
@@ -2641,153 +2944,7 @@ async function startServer() {
         return;
       }
 
-      const lowerIdentifier = rawIdentifier.toLowerCase();
-      const compactIdentifier = rawIdentifier.replace(/\s+/g, '').toLowerCase();
-      const compactNoParensIdentifier = rawIdentifier.replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
-      const digitsIdentifier = rawIdentifier.replace(/\D/g, '');
-
-      const findMatchingUser = (userList: User[]) => {
-        return userList.find((u) => {
-          const uId = normalizeIdentifierText(u.id).toLowerCase();
-          const uName = normalizeIdentifierText(u.username).toLowerCase();
-          const empCode = normalizeIdentifierText(u.employeeCode).toLowerCase();
-          const rawFull = normalizeIdentifierText(u.fullName);
-          const fullCompact = rawFull.replace(/\s+/g, '').toLowerCase();
-          const fullCompactNoParens = rawFull.replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
-          const strippedFull = stripThaiHonorific(rawFull);
-          const strippedCompact = strippedFull.replace(/\s+/g, '').toLowerCase();
-          const strippedNoParens = strippedFull.replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
-          const firstNameLower = extractFirstName(rawFull).toLowerCase();
-          const phoneDigits = String(u.phoneNumber || '').replace(/\D/g, '');
-          const legacyAliasMatch =
-            (uId === 'usr_admin' && (lowerIdentifier === 'kritpipat' || lowerIdentifier === 'admin')) ||
-            (uId === 'usr_001_sataporn' && lowerIdentifier === 'sataporn') ||
-            (uId === 'usr_003_aleena' && lowerIdentifier === 'aleena');
-
-          return (
-            legacyAliasMatch ||
-            (uId !== '' && uId === lowerIdentifier) ||
-            uName === lowerIdentifier ||
-            (firstNameLower !== '' && firstNameLower === compactNoParensIdentifier) ||
-            (empCode !== '' && empCode === lowerIdentifier) ||
-            (compactIdentifier !== '' && (fullCompact === compactIdentifier || strippedCompact === compactIdentifier)) ||
-            (compactNoParensIdentifier !== '' &&
-              (fullCompactNoParens === compactNoParensIdentifier || strippedNoParens === compactNoParensIdentifier)) ||
-            (digitsIdentifier.length >= 6 && phoneDigits !== '' && phoneDigits === digitsIdentifier)
-          );
-        });
-      };
-
-      // Auto-bootstrap initial Super Admin if DB is empty or missing Super Admin (unless explicitly tombstoned)
-      if (db.users.length === 0) {
-        db.users.push({ ...defaultUsers[0] });
-        saveDatabase(db);
-      } else if (
-        (lowerIdentifier === 'กริชพิพัฒน์' || lowerIdentifier === 'kritpipat' || lowerIdentifier === 'usr_admin') &&
-        !db.users.some(
-          (u) =>
-            u.username === 'กริชพิพัฒน์' ||
-            u.username?.toLowerCase() === 'kritpipat' ||
-            u.id === 'usr_admin'
-        ) &&
-        !db.deletedIds?.users?.usr_admin
-      ) {
-        db.users.unshift({ ...defaultUsers[0] });
-        saveDatabase(db);
-      }
-
-      let user = findMatchingUser(db.users);
-
-      // If user not found locally, check Cloud Firestore on-demand (single-doc first to save read quota)
-      if (!user && firestoreDb && !isFirestoreQuotaActive()) {
-        try {
-          const candidateDocIds: string[] = [];
-          if (lowerIdentifier.startsWith('usr_')) candidateDocIds.push(rawIdentifier);
-          if (lowerIdentifier === 'กริชพิพัฒน์' || lowerIdentifier === 'kritpipat' || lowerIdentifier === 'adm-001' || lowerIdentifier === '03') {
-            candidateDocIds.push('usr_admin');
-          }
-          if (lowerIdentifier === 'ศาตพร' || lowerIdentifier === 'sataporn' || lowerIdentifier === '01') {
-            candidateDocIds.push('usr_001_sataporn');
-          }
-          if (lowerIdentifier === 'อลีนา' || lowerIdentifier === 'aleena' || lowerIdentifier === '05') {
-            candidateDocIds.push('usr_003_aleena');
-          }
-
-          let cloudMatch: User | undefined;
-          for (const cid of candidateDocIds) {
-            const docSnap = await Promise.race([
-              getDoc(doc(firestoreDb, 'users', cid)),
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
-            ]);
-            if (docSnap && docSnap.exists()) {
-              const candidate = docSnap.data() as User;
-              if (findMatchingUser([candidate])) {
-                cloudMatch = candidate;
-                break;
-              }
-            }
-          }
-
-          if (!cloudMatch && !serverFirestoreStats.permissionDenied) {
-            const byUsernameSnap = await Promise.race([
-              getDocs(query(collection(firestoreDb, 'users'), where('username', '==', lowerIdentifier), limit(2))),
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
-            ]);
-            if (byUsernameSnap) {
-              serverFirestoreStats.reads += Math.max(1, byUsernameSnap.size);
-              if (!byUsernameSnap.empty) {
-                const candidate = byUsernameSnap.docs[0].data() as User;
-                if (findMatchingUser([candidate])) cloudMatch = candidate;
-              }
-            }
-          }
-
-          if (!cloudMatch && !serverFirestoreStats.permissionDenied && rawIdentifier) {
-            const byEmpCodeSnap = await Promise.race([
-              getDocs(query(collection(firestoreDb, 'users'), where('employeeCode', '==', rawIdentifier), limit(2))),
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
-            ]);
-            if (byEmpCodeSnap) {
-              serverFirestoreStats.reads += Math.max(1, byEmpCodeSnap.size);
-              if (!byEmpCodeSnap.empty) {
-                const candidate = byEmpCodeSnap.docs[0].data() as User;
-                if (findMatchingUser([candidate])) cloudMatch = candidate;
-              }
-            }
-          }
-
-          if (cloudMatch) {
-            const normalizedCloud: User = {
-              ...cloudMatch,
-              role: inferRoleFromPosition(cloudMatch.position, cloudMatch.role),
-              passwordHash:
-                cloudMatch.passwordHash && isBcryptHash(cloudMatch.passwordHash)
-                  ? cloudMatch.passwordHash
-                  : cloudMatch.password
-                  ? hashPasswordSync(normalizePasswordText(cloudMatch.password))
-                  : undefined,
-            };
-            delete normalizedCloud.password;
-            const localIdx = db.users.findIndex((u) => u.id === normalizedCloud.id);
-            if (localIdx !== -1) {
-              db.users[localIdx] = normalizedCloud;
-            } else {
-              db.users.push(normalizedCloud);
-            }
-            saveDatabase(db);
-            user = normalizedCloud;
-          }
-        } catch (cloudLookupErr) {
-          serverFirestoreStats.errors += 1;
-          if (isFirestoreQuotaError(cloudLookupErr)) {
-            noteFirestoreQuotaHit('login lookup', cloudLookupErr);
-          } else if (isFirestorePermissionError(cloudLookupErr)) {
-            serverFirestoreStats.permissionDenied = true;
-          } else {
-            console.warn('On-demand Firestore login lookup notice:', cloudLookupErr);
-          }
-        }
-      }
+      const user = await resolveUserByIdentifier(rawIdentifier);
 
       if (!user) {
         recordFailedLoginAttempt(clientIp, rawIdentifier);
@@ -2838,7 +2995,7 @@ async function startServer() {
           reason: 'PASSWORD_REMOVED',
         });
         res.status(403).json({
-          error: 'รหัสผ่านของบัญชีนี้ถูกลบ/ปิดใช้งานโดยผู้ดูแลระบบ กรุณาติดต่อ Admin เพื่อตั้งรหัสผ่านใหม่',
+          error: 'รหัสผ่านของบัญชีนี้ถูกลบ/ปิดใช้งานโดยผู้ดูแลระบบ กรุณาติดต่อ Admin เพื่อตั้งรหัสผ่านใหม่ หรือใช้ Face ID / ลายนิ้วมือ',
           code: 'PASSWORD_REMOVED',
         });
         return;
@@ -2921,56 +3078,14 @@ async function startServer() {
         return;
       }
 
-      const nowIso = new Date().toISOString();
       // Transparently upgrade any legacy/10-round password hashes to bcrypt 12 rounds
       if (!user.passwordHash || !isBcrypt12Hash(user.passwordHash) || user.password) {
         user.passwordHash = await hashPassword(cleanPassword);
         delete user.password;
       }
-      user.role = inferRoleFromPosition(user.position, user.role);
-      user.login_attempt = 0;
-      user.account_locked = false;
-      user.is_active = true;
-      user.status = 'active';
-      user.last_login = nowIso;
-      user.lastLoginAt = nowIso;
-      user.lastLoginIp = clientIp;
-      user.lastLoginDevice = parseDeviceSummary(userAgent);
-      user.updatedAt = nowIso;
-      user.updated_at = nowIso;
-
-      const token = signAccessToken(user);
-      const refreshToken = signRefreshToken(user);
-      user.refresh_token = hashTokenSha256(refreshToken);
-
-      saveDatabase(db);
-      void firestoreSet('users', user.id, user);
-
-      clearLoginRateLimit(clientIp, rawIdentifier);
-
-      appendAuditLog({
-        action: 'LOGIN_SUCCESS',
-        userId: user.id,
-        username: user.username,
-        actorName: user.fullName,
-        role: user.role,
-        ipAddress: clientIp,
-        userAgent,
-        device: user.lastLoginDevice,
-        status: 'success',
-        details: `เข้าสู่ระบบสำเร็จ (${getRoleLabelThai(user.role)}) จาก ${user.lastLoginDevice}`,
-      });
 
       const rememberMe = rawBody.rememberMe !== false;
-      setRefreshCookie(req, res, refreshToken, rememberMe);
-
-      res.json({
-        user: stripSensitiveUser(user),
-        token,
-        expiresIn: ACCESS_TOKEN_SECONDS,
-        sessionTimeoutMs: SESSION_TIMEOUT_MS,
-        requirePasswordChange: user.password_changed === false,
-      });
+      issueAuthSession(req, res, user, rememberMe, 'รหัสผ่าน', rawIdentifier);
     } catch (err: any) {
       console.error('Login error:', err);
       res.status(500).json({
@@ -2982,6 +3097,1026 @@ async function startServer() {
 
   app.post('/api/login', handleLoginRequest);
   app.post('/api/auth/login', handleLoginRequest);
+
+  // ================= FACE ID RECOGNITION AUTHENTICATION =================
+  const FACE_DESCRIPTOR_LEN = 128;
+  const FACE_MIN_LIVENESS = 0.12;
+  const FACE_MATCH_THRESHOLD_1_TO_1 = 0.84;
+  const FACE_MATCH_THRESHOLD_1_TO_N = 0.86;
+  const FACE_MIN_MARGIN_1_TO_N = 0.03;
+
+  const normalizeFaceDescriptor = (raw: unknown): number[] | null => {
+    if (!Array.isArray(raw) || raw.length !== FACE_DESCRIPTOR_LEN) return null;
+    const nums: number[] = [];
+    let sumSq = 0;
+    for (let i = 0; i < FACE_DESCRIPTOR_LEN; i++) {
+      const val = Number(raw[i]);
+      if (!Number.isFinite(val) || Math.abs(val) > 10) return null;
+      nums.push(val);
+      sumSq += val * val;
+    }
+    const norm = Math.sqrt(sumSq);
+    if (!Number.isFinite(norm) || norm < 0.5) return null;
+    return nums.map((v) => Number((v / norm).toFixed(6)));
+  };
+
+  const cosineSimilarity = (a: number[], b: number[]): number => {
+    const len = Math.min(a.length, b.length);
+    let dot = 0;
+    let normA = 0;
+    let normB = 0;
+    for (let i = 0; i < len; i++) {
+      dot += a[i] * b[i];
+      normA += a[i] * a[i];
+      normB += b[i] * b[i];
+    }
+    if (normA <= 0 || normB <= 0) return 0;
+    return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  };
+
+  const resolveActorOrCredentialProof = async (
+    req: Request,
+    res: Response
+  ): Promise<{ user: User | null; handled: boolean }> => {
+    const bearer = extractBearerToken(req);
+    if (bearer) {
+      try {
+        const decoded = jwt.verify(bearer, JWT_ACCESS_SECRET) as JwtPayloadClaims;
+        if (decoded?.type === 'access' && decoded?.sub) {
+          const authUser = db.users.find((u) => u.id === decoded.sub);
+          if (authUser && authUser.is_active !== false && authUser.status !== 'inactive' && (!authUser.account_locked || isSuperAdminRole(authUser.role))) {
+            return { user: authUser, handled: false };
+          }
+        }
+      } catch {}
+      res.status(401).json({ error: 'เซสชั่นหมดอายุ กรุณาเข้าสู่ระบบใหม่', code: 'TOKEN_EXPIRED' });
+      return { user: null, handled: true };
+    }
+
+    const clientIp = getClientIp(req);
+    const identifier = normalizeIdentifierText(req.body?.identifier || req.body?.username);
+    const password = normalizePasswordText(req.body?.password);
+    if (!identifier || !password) {
+      res.status(401).json({ error: 'กรุณาระบุชื่อผู้ใช้งานและรหัสผ่านเพื่อยืนยันตัวตนก่อนลงทะเบียน', code: 'UNAUTHORIZED' });
+      return { user: null, handled: true };
+    }
+
+    const rateStatus = checkLoginRateLimit(clientIp, `enroll:${identifier}`);
+    if (!rateStatus.allowed) {
+      res.status(429).json({
+        error: `พยายามยืนยันตัวตนผิดพลาดหลายครั้งเกินไป กรุณารอ ${rateStatus.retryAfterSeconds} วินาที`,
+        code: 'RATE_LIMITED',
+      });
+      return { user: null, handled: true };
+    }
+
+    const target = await resolveUserByIdentifier(identifier);
+    if (!target) {
+      recordFailedLoginAttempt(clientIp, `enroll:${identifier}`);
+      res.status(401).json({ error: 'ไม่พบผู้ใช้งาน', code: 'USER_NOT_FOUND' });
+      return { user: null, handled: true };
+    }
+    if (target.is_active === false || target.status === 'inactive') {
+      res.status(403).json({ error: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งาน', code: 'ACCOUNT_DISABLED' });
+      return { user: null, handled: true };
+    }
+    if (target.account_locked && !isSuperAdminRole(target.role)) {
+      res.status(403).json({ error: 'บัญชีถูกล็อกชั่วคราว กรุณาติดต่อผู้ดูแลระบบ', code: 'ACCOUNT_LOCKED' });
+      return { user: null, handled: true };
+    }
+    const matched = await verifyUserPassword(target, password);
+    if (!matched) {
+      recordFailedLoginAttempt(clientIp, `enroll:${identifier}`);
+      res.status(401).json({ error: 'รหัสผ่านไม่ถูกต้อง', code: 'PASSWORD_INVALID' });
+      return { user: null, handled: true };
+    }
+    clearLoginRateLimit(clientIp, `enroll:${identifier}`);
+    return { user: target, handled: false };
+  };
+
+  app.post('/api/auth/face-id/enroll', async (req: Request, res: Response) => {
+    const proof = await resolveActorOrCredentialProof(req, res);
+    if (proof.handled || !proof.user) return;
+    const user = proof.user;
+
+    const rawDescriptors = Array.isArray(req.body?.descriptors)
+      ? req.body.descriptors
+      : req.body?.descriptor
+      ? [req.body.descriptor]
+      : [];
+    const normalizedList: number[][] = [];
+    for (const rawD of rawDescriptors.slice(0, 5)) {
+      const n = normalizeFaceDescriptor(rawD);
+      if (n) normalizedList.push(n);
+    }
+
+    if (normalizedList.length === 0) {
+      res.status(400).json({
+        error: 'ข้อมูลใบหน้าไม่สมบูรณ์ กรุณาสแกนใบหน้าใหม่อีกครั้งในที่มีแสงสว่างเพียงพอ',
+        code: 'INVALID_FACE_DESCRIPTOR',
+      });
+      return;
+    }
+
+    const livenessScore = Number(req.body?.livenessScore ?? 0);
+    if (!Number.isFinite(livenessScore) || livenessScore < FACE_MIN_LIVENESS || livenessScore > 1.0) {
+      res.status(400).json({
+        error: 'การตรวจจับความมีชีวิตของใบหน้า (Liveness) ไม่ผ่าน กรุณามองกล้องสดและไม่ใช้ภาพถ่าย',
+        code: 'LIVENESS_FAILED',
+      });
+      return;
+    }
+
+    // Compute centroid across captures
+    const sumVec = new Array<number>(FACE_DESCRIPTOR_LEN).fill(0);
+    for (const desc of normalizedList) {
+      for (let i = 0; i < FACE_DESCRIPTOR_LEN; i++) {
+        sumVec[i] += desc[i];
+      }
+    }
+    const centroid = normalizeFaceDescriptor(sumVec);
+    if (!centroid) {
+      res.status(400).json({ error: 'ไม่สามารถสร้างแม่แบบใบหน้าได้', code: 'INVALID_FACE_DESCRIPTOR' });
+      return;
+    }
+
+    const clientIp = getClientIp(req);
+    const userAgent = String(req.headers['user-agent'] || '');
+    const nowIso = new Date().toISOString();
+    const deviceLabel = String(req.body?.deviceLabel || parseDeviceSummary(userAgent)).slice(0, 80);
+
+    user.faceTemplate = {
+      version: 1,
+      descriptors: normalizedList.slice(0, 3),
+      centroid,
+      enrolledAt: user.faceTemplate?.enrolledAt || nowIso,
+      updatedAt: nowIso,
+      deviceLabel,
+    };
+    user.hasFaceId = true;
+    user.faceEnrolledAt = user.faceTemplate.enrolledAt;
+    user.updatedAt = nowIso;
+    user.updated_at = nowIso;
+
+    saveDatabase(db);
+    void firestoreSet('users', user.id, user);
+
+    appendAuditLog({
+      action: 'FACE_ID_ENROLLED',
+      userId: user.id,
+      username: user.username,
+      actorName: user.fullName,
+      role: user.role,
+      ipAddress: clientIp,
+      userAgent,
+      device: deviceLabel,
+      status: 'success',
+      details: `ลงทะเบียน Face ID สำเร็จ (${normalizedList.length} เฟรม) บน ${deviceLabel}`,
+    });
+
+    res.json({
+      message: 'ลงทะเบียน Face ID สำเร็จ พร้อมใช้สแกนใบหน้าเข้าสู่ระบบทันที',
+      user: stripSensitiveUser(user),
+    });
+  });
+
+  app.delete('/api/auth/face-id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const clientIp = getClientIp(req);
+    const userAgent = String(req.headers['user-agent'] || '');
+    const nowIso = new Date().toISOString();
+
+    delete user.faceTemplate;
+    user.hasFaceId = false;
+    user.faceEnrolledAt = '';
+    user.updatedAt = nowIso;
+    user.updated_at = nowIso;
+
+    saveDatabase(db);
+    void firestoreSet('users', user.id, user);
+
+    appendAuditLog({
+      action: 'FACE_ID_REMOVED',
+      userId: user.id,
+      username: user.username,
+      actorName: user.fullName,
+      role: user.role,
+      ipAddress: clientIp,
+      userAgent,
+      status: 'success',
+      details: 'ลบข้อมูล Face ID ออกจากบัญชี',
+    });
+
+    res.json({
+      message: 'ลบข้อมูล Face ID เรียบร้อยแล้ว',
+      user: stripSensitiveUser(user),
+    });
+  });
+
+  app.post('/api/auth/face-id/login', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const userAgent = String(req.headers['user-agent'] || '');
+    const rawIdentifier = normalizeIdentifierText(req.body?.identifier || req.body?.username);
+    const rateKey = rawIdentifier ? `face:${rawIdentifier}` : 'face:auto';
+
+    const rateStatus = checkLoginRateLimit(clientIp, rateKey);
+    if (!rateStatus.allowed) {
+      res.status(429).json({
+        error: `สแกนใบหน้าไม่สำเร็จหลายครั้งเกินไป กรุณารอ ${rateStatus.retryAfterSeconds} วินาที หรือเข้าสู่ระบบด้วยรหัสผ่าน`,
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+
+    const probeDescriptor = normalizeFaceDescriptor(req.body?.descriptor);
+    const livenessScore = Number(req.body?.livenessScore ?? 0);
+
+    if (!probeDescriptor) {
+      res.status(400).json({ error: 'ไม่พบข้อมูลใบหน้าจากกล้อง กรุณาสแกนใหม่อีกครั้ง', code: 'INVALID_FACE_DESCRIPTOR' });
+      return;
+    }
+
+    if (!Number.isFinite(livenessScore) || livenessScore < FACE_MIN_LIVENESS || livenessScore > 1.0) {
+      recordFailedLoginAttempt(clientIp, rateKey);
+      res.status(400).json({
+        error: 'การตรวจสอบใบหน้าสด (Liveness Check) ไม่ผ่าน กรุณาขยับหน้าเล็กน้อยและเปิดแสงสว่างเพียงพอ',
+        code: 'LIVENESS_FAILED',
+      });
+      return;
+    }
+
+    const rememberMe = req.body?.rememberMe !== false;
+
+    if (rawIdentifier) {
+      const target = await resolveUserByIdentifier(rawIdentifier);
+      if (!target) {
+        recordFailedLoginAttempt(clientIp, rateKey);
+        res.status(401).json({ error: 'ไม่พบผู้ใช้งานที่ระบุ', code: 'USER_NOT_FOUND' });
+        return;
+      }
+      if (target.is_active === false || target.status === 'inactive') {
+        res.status(403).json({ error: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งาน', code: 'ACCOUNT_DISABLED' });
+        return;
+      }
+      if (target.account_locked && !isSuperAdminRole(target.role)) {
+        res.status(403).json({ error: 'บัญชีถูกล็อกชั่วคราว กรุณาติดต่อผู้ดูแลระบบ', code: 'ACCOUNT_LOCKED' });
+        return;
+      }
+      if (!target.faceTemplate?.centroid?.length) {
+        res.status(404).json({
+          error: `บัญชี @${target.username} ยังไม่ได้ลงทะเบียน Face ID กรุณาลงทะเบียนก่อนใช้งาน`,
+          code: 'FACE_ID_NOT_ENROLLED',
+        });
+        return;
+      }
+
+      const centroidScore = cosineSimilarity(probeDescriptor, target.faceTemplate.centroid);
+      const frameScores = (target.faceTemplate.descriptors || []).map((d) => cosineSimilarity(probeDescriptor, d));
+      const bestScore = Math.max(centroidScore, ...frameScores);
+
+      if (bestScore < FACE_MATCH_THRESHOLD_1_TO_1) {
+        recordFailedLoginAttempt(clientIp, rateKey);
+        appendAuditLog({
+          action: 'LOGIN_FAILED',
+          userId: target.id,
+          username: target.username,
+          actorName: target.fullName,
+          role: target.role,
+          ipAddress: clientIp,
+          userAgent,
+          status: 'failure',
+          reason: 'FACE_ID_MISMATCH',
+          details: `ใบหน้าไม่ตรงกับบัญชี @${target.username} (similarity=${bestScore.toFixed(3)})`,
+        });
+        res.status(401).json({
+          error: 'ใบหน้าไม่ตรงกับข้อมูลที่ลงทะเบียนไว้ กรุณาลองสแกนใหม่ในที่มีแสงสว่างชัดเจน',
+          code: 'FACE_ID_MISMATCH',
+        });
+        return;
+      }
+
+      issueAuthSession(req, res, target, rememberMe, `Face ID (${(bestScore * 100).toFixed(0)}%)`, rateKey);
+      return;
+    }
+
+    // 1:N Identification mode across all active users with enrolled Face ID
+    const enrolledUsers = db.users.filter(
+      (u) =>
+        u.is_active !== false &&
+        u.status !== 'inactive' &&
+        (!u.account_locked || isSuperAdminRole(u.role)) &&
+        Array.isArray(u.faceTemplate?.centroid) &&
+        u.faceTemplate.centroid.length === FACE_DESCRIPTOR_LEN
+    );
+
+    if (enrolledUsers.length === 0) {
+      res.status(404).json({
+        error: 'ยังไม่มีบัญชีที่ลงทะเบียน Face ID ในระบบ กรุณาเลือกบัญชีและลงทะเบียน Face ID ครั้งแรก',
+        code: 'FACE_ID_NOT_ENROLLED',
+      });
+      return;
+    }
+
+    const scored = enrolledUsers
+      .map((u) => {
+        const cScore = cosineSimilarity(probeDescriptor, u.faceTemplate!.centroid);
+        const fScores = (u.faceTemplate!.descriptors || []).map((d) => cosineSimilarity(probeDescriptor, d));
+        return { user: u, score: Math.max(cScore, ...fScores) };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const best = scored[0];
+    const secondScore = scored.length > 1 ? scored[1].score : 0;
+
+    if (!best || best.score < FACE_MATCH_THRESHOLD_1_TO_N || (scored.length > 1 && best.score - secondScore < FACE_MIN_MARGIN_1_TO_N)) {
+      recordFailedLoginAttempt(clientIp, rateKey);
+      appendAuditLog({
+        action: 'LOGIN_FAILED',
+        ipAddress: clientIp,
+        userAgent,
+        status: 'failure',
+        reason: 'FACE_ID_NO_MATCH',
+        details: `สแกน Face ID แบบอัตโนมัติไม่พบผู้ใช้ที่ตรงกัน (top=${best ? best.score.toFixed(3) : '0'})`,
+      });
+      res.status(401).json({
+        error: 'ไม่พบใบหน้าที่ตรงกัน หรือความมั่นใจไม่เพียงพอ กรุณาระบุชื่อบัญชีหรือสแกนใหม่อีกครั้ง',
+        code: 'FACE_ID_MISMATCH',
+      });
+      return;
+    }
+
+    issueAuthSession(req, res, best.user, rememberMe, `Face ID Auto (${(best.score * 100).toFixed(0)}%)`, rateKey);
+  });
+
+  // ================= FINGERPRINT / PASSKEY (WEBAUTHN) AUTHENTICATION =================
+  interface WebAuthnChallengeRecord {
+    challenge: string;
+    userId?: string;
+    purpose: 'register' | 'login';
+    rpId: string;
+    createdAt: number;
+    expiresAt: number;
+  }
+
+  const webauthnChallenges = new Map<string, WebAuthnChallengeRecord>();
+
+  const cleanupWebAuthnChallenges = () => {
+    const now = Date.now();
+    for (const [key, rec] of webauthnChallenges.entries()) {
+      if (now >= rec.expiresAt) webauthnChallenges.delete(key);
+    }
+  };
+
+  const toBase64Url = (buf: Buffer | Uint8Array): string =>
+    Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+  const fromBase64Url = (str: string): Buffer => {
+    const normalized = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+    const pad = (4 - (normalized.length % 4)) % 4;
+    return Buffer.from(normalized + '='.repeat(pad), 'base64');
+  };
+
+  const getWebAuthnRpId = (req: Request): string => {
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const hostHeader = forwardedHost || String(req.headers.host || 'localhost').trim();
+    const hostname = hostHeader.split(':')[0].toLowerCase();
+    return hostname || 'localhost';
+  };
+
+  const isValidWebAuthnOrigin = (origin: string, req: Request, expectedRpId: string): boolean => {
+    try {
+      const parsed = new URL(origin);
+      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      if (isTrustedOrigin(origin, reqHost)) return true;
+      const hostLower = parsed.hostname.toLowerCase();
+      return hostLower === expectedRpId || hostLower.endsWith(`.${expectedRpId}`);
+    } catch {
+      return false;
+    }
+  };
+
+  // Pure-Node minimal CBOR decoder (sufficient for WebAuthn attestationObject & COSE keys)
+  const decodeCborValue = (buf: Buffer, startOffset = 0): { value: any; offset: number } => {
+    let offset = startOffset;
+    if (offset >= buf.length) throw new Error('Unexpected end of CBOR buffer');
+    const initial = buf[offset++];
+    const major = initial >> 5;
+    const addl = initial & 0x1f;
+
+    const readUint = (info: number): number => {
+      if (info < 24) return info;
+      if (info === 24) {
+        const v = buf.readUInt8(offset);
+        offset += 1;
+        return v;
+      }
+      if (info === 25) {
+        const v = buf.readUInt16BE(offset);
+        offset += 2;
+        return v;
+      }
+      if (info === 26) {
+        const v = buf.readUInt32BE(offset);
+        offset += 4;
+        return v;
+      }
+      if (info === 27) {
+        const hi = buf.readUInt32BE(offset);
+        const lo = buf.readUInt32BE(offset + 4);
+        offset += 8;
+        return hi * 4294967296 + lo;
+      }
+      throw new Error(`Unsupported CBOR additional info: ${info}`);
+    };
+
+    if (major === 0) {
+      return { value: readUint(addl), offset };
+    }
+    if (major === 1) {
+      return { value: -1 - readUint(addl), offset };
+    }
+    if (major === 2) {
+      const len = readUint(addl);
+      const val = buf.subarray(offset, offset + len);
+      offset += len;
+      return { value: val, offset };
+    }
+    if (major === 3) {
+      const len = readUint(addl);
+      const val = buf.subarray(offset, offset + len).toString('utf8');
+      offset += len;
+      return { value: val, offset };
+    }
+    if (major === 4) {
+      const len = readUint(addl);
+      const arr: any[] = [];
+      for (let i = 0; i < len; i++) {
+        const item = decodeCborValue(buf, offset);
+        arr.push(item.value);
+        offset = item.offset;
+      }
+      return { value: arr, offset };
+    }
+    if (major === 5) {
+      const len = readUint(addl);
+      const map: Record<string, any> = {};
+      for (let i = 0; i < len; i++) {
+        const k = decodeCborValue(buf, offset);
+        offset = k.offset;
+        const v = decodeCborValue(buf, offset);
+        offset = v.offset;
+        map[String(k.value)] = v.value;
+      }
+      return { value: map, offset };
+    }
+    if (major === 7) {
+      if (addl === 20) return { value: false, offset };
+      if (addl === 21) return { value: true, offset };
+      if (addl === 22) return { value: null, offset };
+      if (addl === 23) return { value: undefined, offset };
+    }
+    throw new Error(`Unsupported CBOR major type: ${major}`);
+  };
+
+  const coseMapToSpki = (coseMap: Record<string, any>): { spkiBase64: string; algorithm: number } => {
+    const kty = Number(coseMap['1']);
+    const alg = Number(coseMap['3']);
+    // EC2 P-256 (kty=2, crv=1)
+    if (kty === 2 && Number(coseMap['-1']) === 1) {
+      const xBuf = Buffer.isBuffer(coseMap['-2']) ? coseMap['-2'] : Buffer.from(coseMap['-2']);
+      const yBuf = Buffer.isBuffer(coseMap['-3']) ? coseMap['-3'] : Buffer.from(coseMap['-3']);
+      const keyObj = crypto.createPublicKey({
+        key: {
+          kty: 'EC',
+          crv: 'P-256',
+          x: toBase64Url(xBuf),
+          y: toBase64Url(yBuf),
+        },
+        format: 'jwk',
+      });
+      const spki = keyObj.export({ type: 'spki', format: 'der' }) as Buffer;
+      return { spkiBase64: spki.toString('base64'), algorithm: Number.isFinite(alg) ? alg : -7 };
+    }
+    // RSA (kty=3)
+    if (kty === 3) {
+      const nBuf = Buffer.isBuffer(coseMap['-1']) ? coseMap['-1'] : Buffer.from(coseMap['-1']);
+      const eBuf = Buffer.isBuffer(coseMap['-2']) ? coseMap['-2'] : Buffer.from(coseMap['-2']);
+      const keyObj = crypto.createPublicKey({
+        key: {
+          kty: 'RSA',
+          n: toBase64Url(nBuf),
+          e: toBase64Url(eBuf),
+        },
+        format: 'jwk',
+      });
+      const spki = keyObj.export({ type: 'spki', format: 'der' }) as Buffer;
+      return { spkiBase64: spki.toString('base64'), algorithm: Number.isFinite(alg) ? alg : -257 };
+    }
+    throw new Error(`Unsupported COSE key type: kty=${kty}`);
+  };
+
+  const parseAuthDataBuffer = (authData: Buffer) => {
+    if (!Buffer.isBuffer(authData) || authData.length < 37) {
+      throw new Error('Invalid authenticatorData length');
+    }
+    const rpIdHash = authData.subarray(0, 32);
+    const flags = authData[32];
+    const up = (flags & 0x01) !== 0;
+    const uv = (flags & 0x04) !== 0;
+    const at = (flags & 0x40) !== 0;
+    const signCount = authData.readUInt32BE(33);
+
+    let credentialId: Buffer | null = null;
+    let coseKey: Record<string, any> | null = null;
+    if (at && authData.length >= 55) {
+      const credIdLen = authData.readUInt16BE(53);
+      const credStart = 55;
+      const credEnd = credStart + credIdLen;
+      if (authData.length >= credEnd) {
+        credentialId = authData.subarray(credStart, credEnd);
+        if (authData.length > credEnd) {
+          coseKey = decodeCborValue(authData, credEnd).value;
+        }
+      }
+    }
+    return { rpIdHash, flags, up, uv, at, signCount, credentialId, coseKey };
+  };
+
+  app.post('/api/auth/webauthn/register/options', async (req: Request, res: Response) => {
+    const proof = await resolveActorOrCredentialProof(req, res);
+    if (proof.handled || !proof.user) return;
+    const user = proof.user;
+
+    cleanupWebAuthnChallenges();
+    const rpId = getWebAuthnRpId(req);
+    const challenge = toBase64Url(crypto.randomBytes(32));
+    const challengeId = `reg_${crypto.randomBytes(12).toString('hex')}`;
+    const now = Date.now();
+    webauthnChallenges.set(challenge, {
+      challenge,
+      userId: user.id,
+      purpose: 'register',
+      rpId,
+      createdAt: now,
+      expiresAt: now + 5 * 60 * 1000,
+    });
+
+    const excludeCredentials = (user.biometricCredentials || []).map((c) => ({
+      id: c.credentialId,
+      type: 'public-key' as const,
+      transports: c.transports || ['internal'],
+    }));
+
+    res.json({
+      challengeId,
+      challenge,
+      rp: { name: 'Smart Time Attendance', id: rpId },
+      user: {
+        id: toBase64Url(Buffer.from(user.id, 'utf8')),
+        name: user.username,
+        displayName: user.fullName,
+      },
+      pubKeyCredParams: [
+        { type: 'public-key', alg: -7 },
+        { type: 'public-key', alg: -257 },
+      ],
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        residentKey: 'preferred',
+        userVerification: 'required',
+      },
+      excludeCredentials,
+      timeout: 60000,
+      attestation: 'none',
+    });
+  });
+
+  app.post('/api/auth/webauthn/register/verify', async (req: Request, res: Response) => {
+    const proof = await resolveActorOrCredentialProof(req, res);
+    if (proof.handled || !proof.user) return;
+    const user = proof.user;
+
+    try {
+      cleanupWebAuthnChallenges();
+      const body = req.body || {};
+      const clientDataBuf = fromBase64Url(String(body.clientDataJSON || ''));
+      const clientData = JSON.parse(clientDataBuf.toString('utf8'));
+      const storedChallenge = webauthnChallenges.get(String(clientData.challenge || ''));
+      if (storedChallenge) {
+        webauthnChallenges.delete(storedChallenge.challenge);
+      }
+
+      if (
+        !storedChallenge ||
+        storedChallenge.purpose !== 'register' ||
+        storedChallenge.userId !== user.id ||
+        Date.now() >= storedChallenge.expiresAt
+      ) {
+        res.status(400).json({ error: 'Challenge หมดอายุหรือไม่ถูกต้อง กรุณากดลงทะเบียนใหม่อีกครั้ง', code: 'INVALID_CHALLENGE' });
+        return;
+      }
+
+      if (clientData.type !== 'webauthn.create') {
+        res.status(400).json({ error: 'ประเภทข้อมูล WebAuthn ไม่ถูกต้อง', code: 'INVALID_WEBAUTHN_TYPE' });
+        return;
+      }
+
+      if (!isValidWebAuthnOrigin(String(clientData.origin || ''), req, storedChallenge.rpId)) {
+        res.status(403).json({ error: 'Origin ไม่ผ่านการตรวจสอบความปลอดภัย WebAuthn', code: 'ORIGIN_MISMATCH' });
+        return;
+      }
+
+      const expectedRpHash = crypto.createHash('sha256').update(storedChallenge.rpId).digest();
+      let authDataBuf: Buffer;
+      if (body.attestationObject) {
+        const attestation = decodeCborValue(fromBase64Url(String(body.attestationObject))).value;
+        authDataBuf = Buffer.isBuffer(attestation?.authData)
+          ? attestation.authData
+          : Buffer.from(attestation?.authData || []);
+      } else if (body.authenticatorData) {
+        authDataBuf = fromBase64Url(String(body.authenticatorData));
+      } else {
+        res.status(400).json({ error: 'ไม่พบข้อมูล Authenticator Data', code: 'INVALID_ATTESTATION' });
+        return;
+      }
+
+      const parsedAuth = parseAuthDataBuffer(authDataBuf);
+      if (!parsedAuth.rpIdHash.equals(expectedRpHash)) {
+        res.status(403).json({ error: 'RP ID Hash ไม่ตรงกับโดเมนของระบบ', code: 'RPID_MISMATCH' });
+        return;
+      }
+      if (!parsedAuth.up || !parsedAuth.uv) {
+        res.status(400).json({
+          error: 'อุปกรณ์ไม่ได้ยืนยันตัวตนผู้ใช้ (User Verification / ลายนิ้วมือ) กรุณาลองใหม่',
+          code: 'USER_VERIFICATION_REQUIRED',
+        });
+        return;
+      }
+
+      let spkiBase64 = '';
+      let algorithm = Number(body.publicKeyAlgorithm ?? -7);
+      if (body.publicKeySpkiBase64) {
+        const candidateDer = Buffer.from(String(body.publicKeySpkiBase64), 'base64');
+        const keyObj = crypto.createPublicKey({ key: candidateDer, format: 'der', type: 'spki' });
+        spkiBase64 = (keyObj.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64');
+      } else if (parsedAuth.coseKey) {
+        const extracted = coseMapToSpki(parsedAuth.coseKey);
+        spkiBase64 = extracted.spkiBase64;
+        algorithm = extracted.algorithm;
+      } else {
+        res.status(400).json({ error: 'ไม่พบ Public Key จากอุปกรณ์สแกนลายนิ้วมือ', code: 'MISSING_PUBLIC_KEY' });
+        return;
+      }
+
+      const credentialIdStr = String(
+        body.credentialId ||
+          body.rawId ||
+          (parsedAuth.credentialId ? toBase64Url(parsedAuth.credentialId) : '')
+      ).trim();
+
+      if (!credentialIdStr) {
+        res.status(400).json({ error: 'ไม่พบรหัส Credential ID', code: 'MISSING_CREDENTIAL_ID' });
+        return;
+      }
+
+      const clientIp = getClientIp(req);
+      const userAgent = String(req.headers['user-agent'] || '');
+      const nowIso = new Date().toISOString();
+      const deviceLabel = String(body.deviceLabel || parseDeviceSummary(userAgent)).trim().slice(0, 80) || 'Biometric Device';
+
+      const existingCreds = Array.isArray(user.biometricCredentials) ? [...user.biometricCredentials] : [];
+      const filteredCreds = existingCreds.filter((c) => c.credentialId !== credentialIdStr);
+      if (filteredCreds.length >= 10) {
+        filteredCreds.shift();
+      }
+
+      filteredCreds.push({
+        id: `bio_${crypto.randomBytes(6).toString('hex')}`,
+        credentialId: credentialIdStr,
+        publicKeySpkiBase64: spkiBase64,
+        algorithm,
+        transports: Array.isArray(body.transports) ? body.transports.map(String).slice(0, 6) : ['internal'],
+        deviceLabel,
+        counter: parsedAuth.signCount,
+        createdAt: nowIso,
+      });
+
+      user.biometricCredentials = filteredCreds;
+      user.hasFingerprint = true;
+      user.fingerprintCount = filteredCreds.length;
+      user.biometricDevices = filteredCreds.map((c) => ({
+        id: c.id,
+        deviceLabel: c.deviceLabel,
+        createdAt: c.createdAt,
+        lastUsedAt: c.lastUsedAt,
+      }));
+      user.updatedAt = nowIso;
+      user.updated_at = nowIso;
+
+      saveDatabase(db);
+      void firestoreSet('users', user.id, user);
+
+      appendAuditLog({
+        action: 'FINGERPRINT_ENROLLED',
+        userId: user.id,
+        username: user.username,
+        actorName: user.fullName,
+        role: user.role,
+        ipAddress: clientIp,
+        userAgent,
+        device: deviceLabel,
+        status: 'success',
+        details: `ลงทะเบียนลายนิ้วมือ / Passkey สำเร็จบน ${deviceLabel}`,
+      });
+
+      res.json({
+        message: 'ลงทะเบียนลายนิ้วมือ / Passkey สำเร็จ พร้อมเข้าสู่ระบบได้ทันที',
+        user: stripSensitiveUser(user),
+      });
+    } catch (err: any) {
+      console.error('WebAuthn register verify error:', err);
+      res.status(400).json({ error: 'ไม่สามารถตรวจสอบข้อมูลลายนิ้วมือได้ กรุณาลองใหม่อีกครั้ง', code: 'WEBAUTHN_REGISTER_ERROR' });
+    }
+  });
+
+  app.post('/api/auth/webauthn/login/options', async (req: Request, res: Response) => {
+    cleanupWebAuthnChallenges();
+    const rpId = getWebAuthnRpId(req);
+    const rawIdentifier = normalizeIdentifierText(req.body?.identifier || req.body?.username);
+
+    let targetUser: User | undefined;
+    let allowCredentials: { id: string; type: 'public-key'; transports?: string[] }[] = [];
+
+    if (rawIdentifier) {
+      targetUser = await resolveUserByIdentifier(rawIdentifier);
+      if (!targetUser) {
+        res.status(404).json({ error: 'ไม่พบผู้ใช้งานที่ระบุ', code: 'USER_NOT_FOUND' });
+        return;
+      }
+      if (targetUser.is_active === false || targetUser.status === 'inactive') {
+        res.status(403).json({ error: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งาน', code: 'ACCOUNT_DISABLED' });
+        return;
+      }
+      if (targetUser.account_locked && !isSuperAdminRole(targetUser.role)) {
+        res.status(403).json({ error: 'บัญชีถูกล็อกชั่วคราว กรุณาติดต่อผู้ดูแลระบบ', code: 'ACCOUNT_LOCKED' });
+        return;
+      }
+      const creds = Array.isArray(targetUser.biometricCredentials) ? targetUser.biometricCredentials : [];
+      if (creds.length === 0) {
+        res.status(404).json({
+          error: `บัญชี @${targetUser.username} ยังไม่ได้ลงทะเบียนลายนิ้วมือ / Passkey กรุณาลงทะเบียนก่อนใช้งาน`,
+          code: 'FINGERPRINT_NOT_ENROLLED',
+        });
+        return;
+      }
+      allowCredentials = creds.map((c) => ({
+        id: c.credentialId,
+        type: 'public-key' as const,
+        transports: c.transports || ['internal'],
+      }));
+    } else {
+      const anyEnrolled = db.users.some(
+        (u) =>
+          u.is_active !== false &&
+          u.status !== 'inactive' &&
+          Array.isArray(u.biometricCredentials) &&
+          u.biometricCredentials.length > 0
+      );
+      if (!anyEnrolled) {
+        res.status(404).json({
+          error: 'ยังไม่มีบัญชีที่ลงทะเบียนลายนิ้วมือ / Passkey ในระบบ กรุณาเลือกบัญชีและลงทะเบียนครั้งแรก',
+          code: 'FINGERPRINT_NOT_ENROLLED',
+        });
+        return;
+      }
+    }
+
+    const challenge = toBase64Url(crypto.randomBytes(32));
+    const now = Date.now();
+    webauthnChallenges.set(challenge, {
+      challenge,
+      userId: targetUser?.id,
+      purpose: 'login',
+      rpId,
+      createdAt: now,
+      expiresAt: now + 5 * 60 * 1000,
+    });
+
+    res.json({
+      challenge,
+      rpId,
+      allowCredentials,
+      userVerification: 'required',
+      timeout: 60000,
+    });
+  });
+
+  app.post('/api/auth/webauthn/login/verify', (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const userAgent = String(req.headers['user-agent'] || '');
+
+    try {
+      cleanupWebAuthnChallenges();
+      const body = req.body || {};
+      const credentialIdStr = String(body.credentialId || body.rawId || '').trim();
+      const clientDataBuf = fromBase64Url(String(body.clientDataJSON || ''));
+      const clientData = JSON.parse(clientDataBuf.toString('utf8'));
+      const storedChallenge = webauthnChallenges.get(String(clientData.challenge || ''));
+      if (storedChallenge) {
+        webauthnChallenges.delete(storedChallenge.challenge);
+      }
+
+      if (!storedChallenge || storedChallenge.purpose !== 'login' || Date.now() >= storedChallenge.expiresAt) {
+        res.status(401).json({ error: 'Challenge หมดอายุหรือไม่ถูกต้อง กรุณาสแกนลายนิ้วมือใหม่', code: 'INVALID_CHALLENGE' });
+        return;
+      }
+
+      const rateKey = `webauthn:${storedChallenge.userId || credentialIdStr || 'auto'}`;
+      const rateStatus = checkLoginRateLimit(clientIp, rateKey);
+      if (!rateStatus.allowed) {
+        res.status(429).json({
+          error: `ยืนยันลายนิ้วมือผิดพลาดหลายครั้งเกินไป กรุณารอ ${rateStatus.retryAfterSeconds} วินาที`,
+          code: 'RATE_LIMITED',
+        });
+        return;
+      }
+
+      if (clientData.type !== 'webauthn.get') {
+        res.status(401).json({ error: 'ประเภทข้อมูล WebAuthn ไม่ถูกต้อง', code: 'INVALID_WEBAUTHN_TYPE' });
+        return;
+      }
+
+      if (!isValidWebAuthnOrigin(String(clientData.origin || ''), req, storedChallenge.rpId)) {
+        res.status(403).json({ error: 'Origin ไม่ผ่านการตรวจสอบความปลอดภัย WebAuthn', code: 'ORIGIN_MISMATCH' });
+        return;
+      }
+
+      const authDataBuf = fromBase64Url(String(body.authenticatorData || ''));
+      const signatureBuf = fromBase64Url(String(body.signature || ''));
+      const parsedAuth = parseAuthDataBuffer(authDataBuf);
+
+      const expectedRpHash = crypto.createHash('sha256').update(storedChallenge.rpId).digest();
+      if (!parsedAuth.rpIdHash.equals(expectedRpHash)) {
+        res.status(403).json({ error: 'RP ID Hash ไม่ตรงกับโดเมนของระบบ', code: 'RPID_MISMATCH' });
+        return;
+      }
+      if (!parsedAuth.up || !parsedAuth.uv) {
+        res.status(401).json({ error: 'อุปกรณ์ไม่ได้ยืนยันลายนิ้วมือ / Passkey', code: 'USER_VERIFICATION_REQUIRED' });
+        return;
+      }
+
+      let matchedUser: User | undefined;
+      let matchedCredIndex = -1;
+
+      const candidatePool = storedChallenge.userId
+        ? db.users.filter((u) => u.id === storedChallenge.userId)
+        : db.users;
+
+      for (const candidate of candidatePool) {
+        const creds = candidate.biometricCredentials || [];
+        const idx = creds.findIndex((c) => c.credentialId === credentialIdStr);
+        if (idx !== -1) {
+          matchedUser = candidate;
+          matchedCredIndex = idx;
+          break;
+        }
+      }
+
+      if (!matchedUser || matchedCredIndex === -1) {
+        recordFailedLoginAttempt(clientIp, rateKey);
+        appendAuditLog({
+          action: 'LOGIN_FAILED',
+          ipAddress: clientIp,
+          userAgent,
+          status: 'failure',
+          reason: 'WEBAUTHN_CREDENTIAL_NOT_FOUND',
+        });
+        res.status(401).json({
+          error: 'ไม่พบข้อมูลลายนิ้วมือ / Passkey นี้ในบัญชี กรุณาลงทะเบียนบนอุปกรณ์นี้ก่อนใช้งาน',
+          code: 'WEBAUTHN_CREDENTIAL_NOT_FOUND',
+        });
+        return;
+      }
+
+      if (matchedUser.is_active === false || matchedUser.status === 'inactive') {
+        res.status(403).json({ error: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งาน', code: 'ACCOUNT_DISABLED' });
+        return;
+      }
+      if (matchedUser.account_locked && !isSuperAdminRole(matchedUser.role)) {
+        res.status(403).json({ error: 'บัญชีถูกล็อกชั่วคราว กรุณาติดต่อผู้ดูแลระบบ', code: 'ACCOUNT_LOCKED' });
+        return;
+      }
+
+      const cred = matchedUser.biometricCredentials![matchedCredIndex];
+      if (cred.counter > 0 && parsedAuth.signCount > 0 && parsedAuth.signCount <= cred.counter) {
+        appendAuditLog({
+          action: 'LOGIN_FAILED',
+          userId: matchedUser.id,
+          username: matchedUser.username,
+          actorName: matchedUser.fullName,
+          role: matchedUser.role,
+          ipAddress: clientIp,
+          userAgent,
+          status: 'failure',
+          reason: 'WEBAUTHN_COUNTER_REPLAY',
+        });
+        res.status(401).json({ error: 'ตรวจพบความผิดปกติของตัวนับความปลอดภัย WebAuthn', code: 'WEBAUTHN_COUNTER_REPLAY' });
+        return;
+      }
+
+      const clientDataHash = crypto.createHash('sha256').update(clientDataBuf).digest();
+      const signedPayload = Buffer.concat([authDataBuf, clientDataHash]);
+      const publicKey = crypto.createPublicKey({
+        key: Buffer.from(cred.publicKeySpkiBase64, 'base64'),
+        format: 'der',
+        type: 'spki',
+      });
+
+      const verified =
+        cred.algorithm === -37
+          ? crypto.verify('sha256', signedPayload, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }, signatureBuf)
+          : crypto.verify('sha256', signedPayload, publicKey, signatureBuf);
+
+      if (!verified) {
+        recordFailedLoginAttempt(clientIp, rateKey);
+        appendAuditLog({
+          action: 'LOGIN_FAILED',
+          userId: matchedUser.id,
+          username: matchedUser.username,
+          actorName: matchedUser.fullName,
+          role: matchedUser.role,
+          ipAddress: clientIp,
+          userAgent,
+          status: 'failure',
+          reason: 'WEBAUTHN_SIGNATURE_INVALID',
+        });
+        res.status(401).json({ error: 'ลายเซ็นดิจิทัลของลายนิ้วมือไม่ถูกต้อง', code: 'WEBAUTHN_SIGNATURE_INVALID' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      cred.counter = parsedAuth.signCount;
+      cred.lastUsedAt = nowIso;
+      matchedUser.biometricDevices = matchedUser.biometricCredentials!.map((c) => ({
+        id: c.id,
+        deviceLabel: c.deviceLabel,
+        createdAt: c.createdAt,
+        lastUsedAt: c.lastUsedAt,
+      }));
+
+      const rememberMe = body.rememberMe !== false;
+      issueAuthSession(req, res, matchedUser, rememberMe, `ลายนิ้วมือ / Passkey (${cred.deviceLabel})`, rateKey);
+    } catch (err: any) {
+      console.error('WebAuthn login verify error:', err);
+      res.status(401).json({ error: 'ไม่สามารถยืนยันลายนิ้วมือได้ กรุณาลองใหม่อีกครั้ง', code: 'WEBAUTHN_VERIFY_ERROR' });
+    }
+  });
+
+  app.delete('/api/auth/webauthn/:credId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const targetId = String(req.params.credId || '').trim();
+    const existingCreds = Array.isArray(user.biometricCredentials) ? user.biometricCredentials : [];
+    const targetCred = existingCreds.find((c) => c.id === targetId || c.credentialId === targetId);
+    if (!targetCred) {
+      res.status(404).json({ error: 'ไม่พบอุปกรณ์ลายนิ้วมือที่ต้องการลบ', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const nextCreds = existingCreds.filter((c) => c.id !== targetCred.id);
+    const nowIso = new Date().toISOString();
+    user.biometricCredentials = nextCreds;
+    user.hasFingerprint = nextCreds.length > 0;
+    user.fingerprintCount = nextCreds.length;
+    user.biometricDevices = nextCreds.map((c) => ({
+      id: c.id,
+      deviceLabel: c.deviceLabel,
+      createdAt: c.createdAt,
+      lastUsedAt: c.lastUsedAt,
+    }));
+    user.updatedAt = nowIso;
+    user.updated_at = nowIso;
+
+    saveDatabase(db);
+    void firestoreSet('users', user.id, user);
+
+    appendAuditLog({
+      action: 'FINGERPRINT_REMOVED',
+      userId: user.id,
+      username: user.username,
+      actorName: user.fullName,
+      role: user.role,
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      device: targetCred.deviceLabel,
+      status: 'success',
+      details: `ลบลายนิ้วมือ / Passkey อุปกรณ์ ${targetCred.deviceLabel}`,
+    });
+
+    res.json({
+      message: 'ลบลายนิ้วมือ / Passkey ออกจากบัญชีเรียบร้อยแล้ว',
+      user: stripSensitiveUser(user),
+    });
+  });
 
   // 2.1 Refresh Access Token (/api/refresh and /api/auth/refresh)
   const handleRefreshRequest = async (req: Request, res: Response) => {
@@ -3059,6 +4194,7 @@ async function startServer() {
         action: 'TOKEN_REFRESH',
         userId: user.id,
         username: user.username,
+        actorName: user.fullName,
         role: user.role,
         ipAddress: clientIp,
         userAgent,
@@ -3129,9 +4265,13 @@ async function startServer() {
       } catch {}
     }
 
+    let actorName: string | undefined;
+    let actorRole: Role | undefined;
     if (userId) {
       const targetUser = db.users.find((u) => u.id === userId);
       if (targetUser) {
+        actorName = targetUser.fullName;
+        actorRole = targetUser.role;
         const nowIso = new Date().toISOString();
         targetUser.refresh_token = null;
         targetUser.last_logout = nowIso;
@@ -3146,6 +4286,8 @@ async function startServer() {
       action: 'LOGOUT',
       userId,
       username,
+      actorName,
+      role: actorRole,
       ipAddress: clientIp,
       userAgent,
       status: 'success',
@@ -4458,7 +5600,7 @@ async function startServer() {
           is_active: nextActive,
           account_locked: false,
           login_attempt: 0,
-          password_changed: true,
+          password_changed: item.password_changed !== undefined ? Boolean(item.password_changed) : (cleanPw !== '' || isSuperBatchUser),
           refresh_token: null,
           last_login: '',
           last_logout: '',
@@ -5025,7 +6167,7 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
       };
 
       if (db.settings.enableLineNotifications && shouldNotify) {
-        lineResult = await sendLineNotification(lineMessage, user.departmentId, mapsUrl);
+        lineResult = await sendLineNotification(lineMessage, user.departmentId, mapsUrl, `${user.fullName} (${user.employeeCode})`);
         newRecord.lineNotificationStatus = lineResult.simulated
           ? 'simulated'
           : (lineResult.success ? 'sent' : 'failed');
@@ -5138,7 +6280,7 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
 📝 หมายเหตุ: ${newRec.note || '-'}
 🗺️ พิกัด: ${mapsUrl}`;
 
-          const lineRes = await sendLineNotification(msg, newRec.departmentId, mapsUrl);
+          const lineRes = await sendLineNotification(msg, newRec.departmentId, mapsUrl, newRec.userName);
           newRec.lineNotificationStatus = lineRes.simulated ? 'simulated' : (lineRes.success ? 'sent' : 'failed');
         }
 
@@ -5566,14 +6708,14 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
     res.json(db.lineLogs);
   });
 
-  app.post('/api/line/test', requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  app.post('/api/line/test', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     const { departmentId, customMessage } = req.body;
     const testMsg = customMessage || `\n🔔 ทดสอบระบบแจ้งเตือน LINE Notify
 ✅ สถานะ: ระบบ Smart Time Attendance ทำงานปกติ
 ⏰ เวลาที่ทดสอบ: ${new Date().toLocaleTimeString('th-TH')} น.
 🏢 ส่งจากเซิร์ฟเวอร์เรียบร้อยแล้ว!`;
 
-    const result = await sendLineNotification(testMsg, departmentId);
+    const result = await sendLineNotification(testMsg, departmentId, undefined, req.authUser?.fullName || 'ผู้ดูแลระบบ');
     res.json(result);
   });
 

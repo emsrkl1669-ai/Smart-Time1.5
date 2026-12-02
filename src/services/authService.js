@@ -21,6 +21,7 @@ import {
 } from './firestoreService';
 import { setStatusMonitor, translateFirebaseError, isFirestoreQuotaLimited } from './firebase';
 import { auditService } from './auditService';
+import { registerPlatformFingerprint, authenticatePlatformFingerprint } from '../utils/biometrics';
 
 let memoryUser = null;
 
@@ -142,6 +143,19 @@ export const authService = {
     if (!isOnline()) return [];
     try {
       const res = await apiService.freshFetch('/api/auth/admin-accounts');
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        return Array.isArray(data) ? data : [];
+      }
+    } catch {}
+    return [];
+  },
+
+  async getAccountsDirectory() {
+    if (!isOnline()) return [];
+    try {
+      const res = await apiService.freshFetch('/api/auth/accounts-directory');
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
@@ -356,6 +370,171 @@ export const authService = {
     memoryUser = data.user;
     cacheService.invalidateMany(['users:', 'user:']);
     return data.user;
+  },
+
+  async enrollFaceId(payload) {
+    const data = await apiService.callBackendJson(
+      '/api/auth/face-id/enroll',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          descriptors: payload.descriptors,
+          descriptor: payload.descriptor,
+          livenessScore: payload.livenessScore,
+          deviceLabel: payload.deviceLabel,
+          ...(payload.identifier ? { identifier: normalizeIdentifierText(payload.identifier) } : {}),
+          ...(payload.password ? { password: normalizePasswordText(payload.password) } : {}),
+        }),
+      },
+      'ลงทะเบียน Face ID ไม่สำเร็จ'
+    );
+    if (data?.user && memoryUser && memoryUser.id === data.user.id) {
+      memoryUser = data.user;
+    }
+    cacheService.invalidateMany(['users:', 'user:', 'audit_logs:']);
+    return data;
+  },
+
+  async removeFaceId() {
+    const data = await apiService.callBackendJson(
+      '/api/auth/face-id',
+      { method: 'DELETE' },
+      'ลบข้อมูล Face ID ไม่สำเร็จ'
+    );
+    if (data?.user) {
+      memoryUser = data.user;
+    }
+    cacheService.invalidateMany(['users:', 'user:', 'audit_logs:']);
+    return data;
+  },
+
+  async loginWithFaceId(payload) {
+    const cleanIdentifier = payload?.identifier ? normalizeIdentifierText(payload.identifier) : '';
+    const rememberMe = payload?.rememberMe !== false;
+
+    setStatusMonitor('connecting', 'กำลังตรวจสอบอัตลักษณ์ใบหน้า (Face ID)...');
+
+    const data = await apiService.callBackendJson(
+      '/api/auth/face-id/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: cleanIdentifier || undefined,
+          descriptor: payload.descriptor,
+          livenessScore: payload.livenessScore,
+          rememberMe,
+        }),
+      },
+      'ยืนยันตัวตนด้วย Face ID ไม่สำเร็จ',
+      { retries: 1 }
+    );
+
+    setAuthTokens(data.token, data.refreshToken || null, rememberMe);
+    if (rememberMe && data?.user?.username) {
+      setRememberedUsername(data.user.username);
+    }
+    memoryUser = data.user;
+    cacheService.clearAll();
+    setStatusMonitor('connected', 'เข้าสู่ระบบด้วย Face ID สำเร็จ');
+    return data;
+  },
+
+  async registerFingerprint(payload = {}) {
+    const options = await apiService.callBackendJson(
+      '/api/auth/webauthn/register/options',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(payload.identifier ? { identifier: normalizeIdentifierText(payload.identifier) } : {}),
+          ...(payload.password ? { password: normalizePasswordText(payload.password) } : {}),
+        }),
+      },
+      'เริ่มลงทะเบียนลายนิ้วมือไม่สำเร็จ',
+      { retries: 1 }
+    );
+
+    const credentialData = await registerPlatformFingerprint(options);
+
+    const verifyRes = await apiService.callBackendJson(
+      '/api/auth/webauthn/register/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...credentialData,
+          deviceLabel: payload.deviceLabel || credentialData.deviceLabel,
+          ...(payload.identifier ? { identifier: normalizeIdentifierText(payload.identifier) } : {}),
+          ...(payload.password ? { password: normalizePasswordText(payload.password) } : {}),
+        }),
+      },
+      'ยืนยันการลงทะเบียนลายนิ้วมือไม่สำเร็จ',
+      { retries: 1 }
+    );
+
+    if (verifyRes?.user && memoryUser && memoryUser.id === verifyRes.user.id) {
+      memoryUser = verifyRes.user;
+    }
+    cacheService.invalidateMany(['users:', 'user:', 'audit_logs:']);
+    return verifyRes;
+  },
+
+  async loginWithFingerprint(payload = {}) {
+    const cleanIdentifier = payload?.identifier ? normalizeIdentifierText(payload.identifier) : '';
+    const rememberMe = payload?.rememberMe !== false;
+
+    setStatusMonitor('connecting', 'กำลังรอการยืนยันลายนิ้วมือ / Passkey...');
+
+    const options = await apiService.callBackendJson(
+      '/api/auth/webauthn/login/options',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cleanIdentifier ? { identifier: cleanIdentifier } : {}),
+      },
+      'ไม่พบข้อมูลลายนิ้วมือในระบบ',
+      { retries: 1 }
+    );
+
+    const assertionData = await authenticatePlatformFingerprint(options);
+
+    const data = await apiService.callBackendJson(
+      '/api/auth/webauthn/login/verify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...assertionData,
+          rememberMe,
+        }),
+      },
+      'ยืนยันตัวตนด้วยลายนิ้วมือไม่สำเร็จ',
+      { retries: 1 }
+    );
+
+    setAuthTokens(data.token, data.refreshToken || null, rememberMe);
+    if (rememberMe && data?.user?.username) {
+      setRememberedUsername(data.user.username);
+    }
+    memoryUser = data.user;
+    cacheService.clearAll();
+    setStatusMonitor('connected', 'เข้าสู่ระบบด้วยลายนิ้วมือสำเร็จ');
+    return data;
+  },
+
+  async removeFingerprint(credId) {
+    const data = await apiService.callBackendJson(
+      `/api/auth/webauthn/${encodeURIComponent(credId)}`,
+      { method: 'DELETE' },
+      'ลบลายนิ้วมือไม่สำเร็จ'
+    );
+    if (data?.user) {
+      memoryUser = data.user;
+    }
+    cacheService.invalidateMany(['users:', 'user:', 'audit_logs:']);
+    return data;
   },
 };
 

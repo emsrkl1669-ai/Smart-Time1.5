@@ -135,6 +135,9 @@ function isPublicOrAuthExchangeUrl(urlStr) {
     urlStr.includes('/api/auth/refresh') ||
     urlStr.includes('/api/auth/status') ||
     urlStr.includes('/api/auth/admin-accounts') ||
+    urlStr.includes('/api/auth/accounts-directory') ||
+    urlStr.includes('/api/auth/face-id/login') ||
+    urlStr.includes('/api/auth/webauthn/login') ||
     urlStr.includes('/api/health')
   );
 }
@@ -226,7 +229,9 @@ export async function freshFetch(url, init, timeoutMs = 15000) {
     fullUrl.includes('/api/refresh') ||
     fullUrl.includes('/api/auth/refresh') ||
     fullUrl.includes('/api/logout') ||
-    fullUrl.includes('/api/auth/logout');
+    fullUrl.includes('/api/auth/logout') ||
+    fullUrl.includes('/api/auth/face-id/login') ||
+    fullUrl.includes('/api/auth/webauthn/login');
 
   if (res.status === 401 && !isAuthEndpoint) {
     const contentType = res.headers.get('content-type') || '';

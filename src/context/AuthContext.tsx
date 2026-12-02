@@ -17,6 +17,16 @@ interface AuthContextValue {
   isInitializing: boolean;
   sessionError: string | null;
   login: (username: string, password: string, rememberMe?: boolean) => Promise<AuthResponse>;
+  loginWithFaceId: (payload: {
+    identifier?: string;
+    descriptor: number[];
+    livenessScore: number;
+    rememberMe?: boolean;
+  }) => Promise<AuthResponse>;
+  loginWithFingerprint: (payload?: {
+    identifier?: string;
+    rememberMe?: boolean;
+  }) => Promise<AuthResponse>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<boolean>;
   updateUser: (user: User | null) => void;
@@ -177,6 +187,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return res;
   }, []);
 
+  const loginWithFaceId = useCallback(
+    async (payload: {
+      identifier?: string;
+      descriptor: number[];
+      livenessScore: number;
+      rememberMe?: boolean;
+    }): Promise<AuthResponse> => {
+      setSessionError(null);
+      const res = await api.loginWithFaceId(payload);
+      setUser(res.user);
+      setToken(res.token);
+      if (res.sessionTimeoutMs && res.sessionTimeoutMs > 0) {
+        setSessionTimeoutMs(res.sessionTimeoutMs);
+      }
+      lastActivityRef.current = Date.now();
+      return res;
+    },
+    []
+  );
+
+  const loginWithFingerprint = useCallback(
+    async (payload?: { identifier?: string; rememberMe?: boolean }): Promise<AuthResponse> => {
+      setSessionError(null);
+      const res = await api.loginWithFingerprint(payload);
+      setUser(res.user);
+      setToken(res.token);
+      if (res.sessionTimeoutMs && res.sessionTimeoutMs > 0) {
+        setSessionTimeoutMs(res.sessionTimeoutMs);
+      }
+      lastActivityRef.current = Date.now();
+      return res;
+    },
+    []
+  );
+
   const logout = useCallback(async () => {
     await api.logout();
     setUser(null);
@@ -217,6 +262,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isInitializing,
         sessionError,
         login,
+        loginWithFaceId,
+        loginWithFingerprint,
         logout,
         refreshSession,
         updateUser,

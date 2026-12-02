@@ -1,4 +1,4 @@
-import type { User, AuthResponse, Role, AdminDirectoryAccount } from '../types';
+import type { User, AuthResponse, Role, AdminDirectoryAccount, AccountDirectoryEntry } from '../types';
 
 export interface DecodedJwtPayload {
   sub?: string;
@@ -18,9 +18,35 @@ export const authService: {
   setCurrentUser(user: User | null): void;
   getAuthStatus(): Promise<{ initialized: boolean; userCount: number; deptCount: number }>;
   getAdminAccounts(): Promise<AdminDirectoryAccount[]>;
+  getAccountsDirectory(): Promise<AccountDirectoryEntry[]>;
   verifyToken(): Promise<{ valid: boolean; user: User | null; expired?: boolean; sessionTimeoutMs?: number }>;
   refreshAuthToken(): Promise<AuthResponse | null>;
   login(username: string, password: string, rememberMe?: boolean): Promise<AuthResponse>;
   logout(): Promise<void>;
   changeInitialPassword(newPassword: string): Promise<User>;
+  enrollFaceId(payload: {
+    descriptors?: number[][];
+    descriptor?: number[];
+    livenessScore: number;
+    deviceLabel?: string;
+    identifier?: string;
+    password?: string;
+  }): Promise<{ message: string; user: User }>;
+  removeFaceId(): Promise<{ message: string; user: User }>;
+  loginWithFaceId(payload: {
+    identifier?: string;
+    descriptor: number[];
+    livenessScore: number;
+    rememberMe?: boolean;
+  }): Promise<AuthResponse>;
+  registerFingerprint(payload?: {
+    deviceLabel?: string;
+    identifier?: string;
+    password?: string;
+  }): Promise<{ message: string; user: User }>;
+  loginWithFingerprint(payload?: {
+    identifier?: string;
+    rememberMe?: boolean;
+  }): Promise<AuthResponse>;
+  removeFingerprint(credId: string): Promise<{ message: string; user: User }>;
 };

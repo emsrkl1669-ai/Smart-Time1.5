@@ -1147,7 +1147,7 @@ export async function saveLocationToFirestore(locData) {
       longitude: Number(locData.longitude ?? existing?.longitude ?? 100.5018),
       radiusMeters: Number(locData.radiusMeters ?? existing?.radiusMeters ?? 200),
       departmentId: finalDeptId,
-      departmentName: finalDeptId === 'all' ? 'ทุกแผนก' : matchedDept ? matchedDept.name : existing?.departmentName || 'ทุกแผนก',
+      departmentName: finalDeptId === 'all' ? 'ทุกแผนก (ใช้ร่วมกัน)' : matchedDept ? matchedDept.name : existing?.departmentName || 'ทุกแผนก (ใช้ร่วมกัน)',
       isActive: locData.isActive !== undefined ? locData.isActive : existing?.isActive ?? true,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
@@ -1362,7 +1362,7 @@ export async function updateSettingsInFirestore(settings) {
     const existing = snap.exists()
       ? snap.data()
       : {
-          companyName: 'Smart Rescue & Organization Attendance',
+          companyName: 'มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง)',
           defaultLineToken: '',
           enableLineNotifications: true,
           standardCheckInTime: '08:30',

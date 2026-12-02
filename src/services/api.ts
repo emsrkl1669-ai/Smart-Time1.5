@@ -11,6 +11,7 @@ import {
   BackupSnapshotInfo,
   BulkPasswordResetResultItem,
   AdminDirectoryAccount,
+  AccountDirectoryEntry,
   normalizeRole,
   isAdminRole,
   isManagerRole,
@@ -252,7 +253,7 @@ export function subscribeToLocalMutations(callback: (type: string, payload: any)
 
 function getDefaultSettingsFallback(): SystemSettings {
   return {
-    companyName: 'Smart Rescue & Organization Attendance',
+    companyName: 'มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง)',
     defaultLineToken: '',
     enableLineNotifications: true,
     standardCheckInTime: '08:30',
@@ -281,6 +282,10 @@ export const api = {
     return authService.getAdminAccounts();
   },
 
+  async getAccountsDirectory(): Promise<AccountDirectoryEntry[]> {
+    return authService.getAccountsDirectory();
+  },
+
   async verifyToken(): Promise<{ valid: boolean; user: User | null; expired?: boolean; sessionTimeoutMs?: number }> {
     return authService.verifyToken();
   },
@@ -296,6 +301,65 @@ export const api = {
 
   async login(username: string, password: string, rememberMe: boolean = true): Promise<AuthResponse> {
     return authService.login(username, password, rememberMe);
+  },
+
+  async loginWithFaceId(payload: {
+    identifier?: string;
+    descriptor: number[];
+    livenessScore: number;
+    rememberMe?: boolean;
+  }): Promise<AuthResponse> {
+    return authService.loginWithFaceId(payload);
+  },
+
+  async enrollFaceId(payload: {
+    descriptors?: number[][];
+    descriptor?: number[];
+    livenessScore: number;
+    deviceLabel?: string;
+    identifier?: string;
+    password?: string;
+  }): Promise<{ message: string; user: User }> {
+    const res = await authService.enrollFaceId(payload);
+    if (res?.user) {
+      notifyLocalMutation('users_updated', res.user);
+    }
+    return res;
+  },
+
+  async removeFaceId(): Promise<{ message: string; user: User }> {
+    const res = await authService.removeFaceId();
+    if (res?.user) {
+      notifyLocalMutation('users_updated', res.user);
+    }
+    return res;
+  },
+
+  async registerFingerprint(payload?: {
+    deviceLabel?: string;
+    identifier?: string;
+    password?: string;
+  }): Promise<{ message: string; user: User }> {
+    const res = await authService.registerFingerprint(payload);
+    if (res?.user) {
+      notifyLocalMutation('users_updated', res.user);
+    }
+    return res;
+  },
+
+  async loginWithFingerprint(payload?: {
+    identifier?: string;
+    rememberMe?: boolean;
+  }): Promise<AuthResponse> {
+    return authService.loginWithFingerprint(payload);
+  },
+
+  async removeFingerprint(credId: string): Promise<{ message: string; user: User }> {
+    const res = await authService.removeFingerprint(credId);
+    if (res?.user) {
+      notifyLocalMutation('users_updated', res.user);
+    }
+    return res;
   },
 
   async logout(): Promise<void> {

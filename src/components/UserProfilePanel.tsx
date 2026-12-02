@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { User, UserDocument, getRoleLabelThai } from '../types';
-import { api } from '../services/api';
+import { api, getPublicAppUrl } from '../services/api';
 import { getThaiDateTime } from '../utils/thaiTime';
+import {
+  captureLiveFaceFrames,
+  checkBiometricSupport,
+  getFriendlyDeviceLabel,
+  type BiometricSupportStatus,
+} from '../utils/biometrics';
 import {
   UserCog,
   Save,
@@ -17,6 +23,10 @@ import {
   Shield,
   Laptop,
   X,
+  ScanFace,
+  Fingerprint,
+  Camera,
+  ExternalLink,
 } from 'lucide-react';
 
 interface UserProfilePanelProps {
@@ -45,6 +55,136 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({ user, onUser
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<UserDocument | null>(null);
+
+  // Biometric Management States
+  const [bioSupport, setBioSupport] = useState<BiometricSupportStatus>({
+    hasCamera: true,
+    hasWebAuthn: true,
+    hasPlatformAuthenticator: true,
+    isSecureContext: true,
+    isEmbeddedIframe: false,
+  });
+  const [showFaceScanner, setShowFaceScanner] = useState(false);
+  const [faceCameraReady, setFaceCameraReady] = useState(false);
+  const [confirmRemoveFace, setConfirmRemoveFace] = useState(false);
+  const [confirmRemoveCredId, setConfirmRemoveCredId] = useState<string | null>(null);
+  const [bioBusy, setBioBusy] = useState(false);
+  const [deviceLabel, setDeviceLabel] = useState<string>(() => getFriendlyDeviceLabel());
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    void checkBiometricSupport().then(setBioSupport);
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+    };
+  }, []);
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setFaceCameraReady(false);
+  };
+
+  const openFaceScanner = async () => {
+    setStatusMsg(null);
+    setShowFaceScanner(true);
+    stopCamera();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+        setFaceCameraReady(true);
+      }
+    } catch {
+      setStatusMsg({ type: 'error', text: 'ไม่สามารถเปิดกล้องหน้าได้ กรุณาอนุญาตสิทธิ์การใช้กล้องในเบราว์เซอร์' });
+      setShowFaceScanner(false);
+    }
+  };
+
+  const handleEnrollFace = async () => {
+    if (!videoRef.current || !faceCameraReady) {
+      setStatusMsg({ type: 'error', text: 'กล้องยังไม่พร้อม กรุณารอสักครู่' });
+      return;
+    }
+    setBioBusy(true);
+    setStatusMsg(null);
+    try {
+      const capture = await captureLiveFaceFrames(videoRef.current, 3, 200);
+      const res = await api.enrollFaceId({
+        descriptors: capture.descriptors,
+        livenessScore: capture.livenessScore,
+        deviceLabel: getFriendlyDeviceLabel(),
+      });
+      onUserUpdated(res.user);
+      stopCamera();
+      setShowFaceScanner(false);
+      setStatusMsg({ type: 'success', text: res.message || 'บันทึก Face ID สำเร็จ' });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'ลงทะเบียน Face ID ไม่สำเร็จ' });
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleRemoveFace = async () => {
+    setBioBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await api.removeFaceId();
+      onUserUpdated(res.user);
+      setConfirmRemoveFace(false);
+      setStatusMsg({ type: 'success', text: res.message || 'ลบข้อมูล Face ID เรียบร้อยแล้ว' });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'ลบข้อมูล Face ID ไม่สำเร็จ' });
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleEnrollFingerprint = async () => {
+    setBioBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await api.registerFingerprint({
+        deviceLabel: deviceLabel.trim() || getFriendlyDeviceLabel(),
+      });
+      onUserUpdated(res.user);
+      setStatusMsg({ type: 'success', text: res.message || 'ลงทะเบียนลายนิ้วมือ / Passkey สำเร็จ' });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'ลงทะเบียนลายนิ้วมือไม่สำเร็จ' });
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleRemoveFingerprint = async (credId: string) => {
+    setBioBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await api.removeFingerprint(credId);
+      onUserUpdated(res.user);
+      setConfirmRemoveCredId(null);
+      setStatusMsg({ type: 'success', text: res.message || 'ลบลายนิ้วมือเรียบร้อยแล้ว' });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'ลบลายนิ้วมือไม่สำเร็จ' });
+    } finally {
+      setBioBusy(false);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -130,6 +270,7 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({ user, onUser
   };
 
   const documents = Array.isArray(user.documents) ? user.documents : [];
+  const biometricDevices = Array.isArray(user.biometricDevices) ? user.biometricDevices : [];
 
   return (
     <div className="space-y-6">
@@ -149,6 +290,231 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({ user, onUser
           <span>{statusMsg.text}</span>
         </div>
       )}
+
+      {/* Biometric Security Card (Face ID & Fingerprint / Passkey) */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
+              <Shield className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                เข้าสู่ระบบด้วยไบโอเมตริกซ์ (Face ID & ลายนิ้วมือ)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                ตั้งค่าเพื่อเข้าสู่ระบบอย่างรวดเร็วด้วยใบหน้าหรือลายนิ้วมือ / Passkey ในครั้งถัดไป
+              </p>
+            </div>
+          </div>
+          {bioSupport.isEmbeddedIframe && (
+            <a
+              href={getPublicAppUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-bold text-indigo-700 hover:underline inline-flex items-center gap-1"
+            >
+              <ExternalLink className="w-3.5 h-3.5" /> เปิดแท็บใหม่สำหรับสแกนลายนิ้วมือ
+            </a>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Face ID Card */}
+          <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700">
+                  <ScanFace className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-900">Face ID (สแกนใบหน้า)</h4>
+                  <p className="text-[11px] text-slate-500">
+                    {user.hasFaceId
+                      ? `ลงทะเบียนแล้ว (${user.faceEnrolledAt ? getThaiDateTime(user.faceEnrolledAt).dateStr : 'พร้อมใช้งาน'})`
+                      : 'ยังไม่ได้ลงทะเบียนใบหน้า'}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                  user.hasFaceId
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-white text-slate-500 border-slate-200'
+                }`}
+              >
+                {user.hasFaceId ? 'เปิดใช้งานแล้ว' : 'ยังไม่ตั้งค่า'}
+              </span>
+            </div>
+
+            {showFaceScanner ? (
+              <div className="space-y-2.5">
+                <div className="relative rounded-2xl overflow-hidden bg-slate-950 aspect-[4/3] border border-slate-200">
+                  <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover scale-x-[-1]" />
+                  <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                    <div className="w-32 h-40 rounded-[999px] border-2 border-emerald-400/90" />
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={bioBusy || !faceCameraReady}
+                    onClick={() => void handleEnrollFace()}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>{bioBusy ? 'กำลังบันทึก...' : 'สแกนบันทึก Face ID'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopCamera();
+                      setShowFaceScanner(false);
+                    }}
+                    className="px-3 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={bioBusy}
+                  onClick={() => void openFaceScanner()}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <ScanFace className="w-4 h-4" />
+                  <span>{user.hasFaceId ? 'อัปเดตใบหน้า Face ID' : 'สแกนลงทะเบียน Face ID'}</span>
+                </button>
+
+                {user.hasFaceId &&
+                  (confirmRemoveFace ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={bioBusy}
+                        onClick={() => void handleRemoveFace()}
+                        className="px-3 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                      >
+                        ยืนยันลบ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveFace(false)}
+                        className="px-2.5 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-bold cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRemoveFace(true)}
+                      className="px-3 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer"
+                    >
+                      ลบ Face ID
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+
+          {/* Fingerprint / Passkey Card */}
+          <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-sky-100 text-sky-700">
+                  <Fingerprint className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-900">ลายนิ้วมือ / Passkey (WebAuthn)</h4>
+                  <p className="text-[11px] text-slate-500">
+                    {biometricDevices.length > 0
+                      ? `ลงทะเบียนแล้ว ${biometricDevices.length} อุปกรณ์`
+                      : 'ยังไม่ได้ลงทะเบียนอุปกรณ์'}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                  biometricDevices.length > 0
+                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                    : 'bg-white text-slate-500 border-slate-200'
+                }`}
+              >
+                {biometricDevices.length > 0 ? `${biometricDevices.length} อุปกรณ์` : 'ยังไม่ตั้งค่า'}
+              </span>
+            </div>
+
+            {biometricDevices.length > 0 && (
+              <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                {biometricDevices.map((dev) => (
+                  <div
+                    key={dev.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 truncate">{dev.deviceLabel}</div>
+                      <div className="text-[10px] text-slate-500">
+                        บันทึกเมื่อ {getThaiDateTime(dev.createdAt).dateStr}
+                      </div>
+                    </div>
+                    {confirmRemoveCredId === dev.id ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={bioBusy}
+                          onClick={() => void handleRemoveFingerprint(dev.id)}
+                          className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          ลบ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveCredId(null)}
+                          className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-bold cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveCredId(dev.id)}
+                        aria-label={`ลบ ${dev.deviceLabel}`}
+                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={deviceLabel}
+                onChange={(e) => setDeviceLabel(e.target.value)}
+                placeholder="ชื่ออุปกรณ์"
+                className="flex-1 px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+              />
+              <button
+                type="button"
+                disabled={bioBusy || !bioSupport.hasWebAuthn}
+                onClick={() => void handleEnrollFingerprint()}
+                className="py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5 shrink-0"
+              >
+                <Fingerprint className="w-4 h-4" />
+                <span>{bioBusy ? 'กำลังบันทึก...' : 'เพิ่มลายนิ้วมือเครื่องนี้'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Profile Edit Form */}

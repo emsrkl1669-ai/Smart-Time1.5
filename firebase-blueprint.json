@@ -49,6 +49,13 @@
           "type": "array",
           "items": { "$ref": "#/entities/UserDocument" }
         },
+        "faceTemplate": { "type": "object" },
+        "biometricCredentials": { "type": "array", "items": { "type": "object" } },
+        "hasFaceId": { "type": "boolean" },
+        "faceEnrolledAt": { "type": "string" },
+        "hasFingerprint": { "type": "boolean" },
+        "fingerprintCount": { "type": "number" },
+        "biometricDevices": { "type": "array", "items": { "type": "object" } },
         "lastLoginAt": { "type": "string" },
         "lastLoginIp": { "type": "string" },
         "lastLoginDevice": { "type": "string" },

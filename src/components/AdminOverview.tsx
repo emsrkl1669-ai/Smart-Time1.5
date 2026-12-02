@@ -114,8 +114,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
       (r) => (r.time || '').slice(0, 5) > standardCheckIn
     );
 
-    // Absent count: staff who haven't checked in after standardCheckOut (or 12:00 cutoff for day-long absence tracking)
-    const absentUsersCount = nowHm >= standardCheckOut ? notCheckedInYetUsers.length : notCheckedInYetUsers.length;
+    // Absent count: staff who haven't checked in after standardCheckOut
+    const absentUsersCount = nowHm >= standardCheckOut ? notCheckedInYetUsers.length : 0;
 
     // Volunteer missions (either volunteer attendance today OR total volunteer mission entries)
     const volunteerMissionsTotal = records.filter((r) => isVolunteerRole(r.userRole)).length;
@@ -438,7 +438,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
           </div>
           <p className="text-2xl font-bold text-rose-600 mt-2">{metrics.absentCount}</p>
           <p className="text-[11px] text-rose-600 font-medium mt-0.5">
-            {nowHm >= standardCheckOut ? 'ไม่พบการลงเวลาตลอดวัน' : 'ยังไม่มีบันทึกเข้างานวันนี้'}
+            {nowHm >= standardCheckOut ? 'ไม่พบการลงเวลาตลอดวัน' : 'ยังไม่มีรายการขาดงาน (ยังไม่ถึงเวลาเลิกงาน)'}
           </p>
         </div>
 

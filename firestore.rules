@@ -56,8 +56,10 @@ service cloud.firestore {
           'permissions', 'departmentId', 'departmentName', 'position', 'employeeCode', 'phoneNumber',
           'profileImage', 'assignedLocationId', 'assignedLocationName', 'status', 'is_active',
           'account_locked', 'login_attempt', 'password_changed', 'passwordUpdatedAt', 'refresh_token', 'last_login',
-          'last_logout', 'startDate', 'membershipExpiryDate', 'documents', 'lastLoginAt',
-          'lastLoginIp', 'lastLoginDevice', 'createdAt', 'created_at', 'updatedAt', 'updated_at'
+          'last_logout', 'startDate', 'membershipExpiryDate', 'documents',
+          'faceTemplate', 'biometricCredentials', 'hasFaceId', 'faceEnrolledAt',
+          'hasFingerprint', 'fingerprintCount', 'biometricDevices',
+          'lastLoginAt', 'lastLoginIp', 'lastLoginDevice', 'createdAt', 'created_at', 'updatedAt', 'updated_at'
         ]) &&
         isValidId(data.id) &&
         data.username is string && data.username.size() >= 1 && data.username.size() <= 100 &&
@@ -67,6 +69,13 @@ service cloud.firestore {
         data.departmentName is string && data.departmentName.size() <= 160 &&
         (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 20 && (data.permissions.size() == 0 || data.permissions[0] is string))) &&
         (!('documents' in data) || (data.documents is list && data.documents.size() <= 15 && (data.documents.size() == 0 || data.documents[0] is map))) &&
+        (!('biometricCredentials' in data) || (data.biometricCredentials is list && data.biometricCredentials.size() <= 10 && (data.biometricCredentials.size() == 0 || data.biometricCredentials[0] is map))) &&
+        (!('biometricDevices' in data) || (data.biometricDevices is list && data.biometricDevices.size() <= 10 && (data.biometricDevices.size() == 0 || data.biometricDevices[0] is map))) &&
+        (!('faceTemplate' in data) || data.faceTemplate is map) &&
+        (!('hasFaceId' in data) || data.hasFaceId is bool) &&
+        (!('faceEnrolledAt' in data) || (data.faceEnrolledAt is string && data.faceEnrolledAt.size() <= 64)) &&
+        (!('hasFingerprint' in data) || data.hasFingerprint is bool) &&
+        (!('fingerprintCount' in data) || data.fingerprintCount is number) &&
         (!('position' in data) || (data.position is string && data.position.size() <= 160)) &&
         (!('employeeCode' in data) || (data.employeeCode is string && data.employeeCode.size() <= 64)) &&
         (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32)) &&
@@ -204,7 +213,10 @@ service cloud.firestore {
           incoming().departmentId == existing().departmentId &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'phoneNumber', 'position', 'documents', 'passwordHash',
-            'password_changed', 'passwordUpdatedAt', 'updatedAt', 'updated_at'
+            'password_changed', 'passwordUpdatedAt',
+            'faceTemplate', 'biometricCredentials', 'hasFaceId', 'faceEnrolledAt',
+            'hasFingerprint', 'fingerprintCount', 'biometricDevices',
+            'updatedAt', 'updated_at'
           ])
         )
       );

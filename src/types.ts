@@ -170,6 +170,34 @@ export interface UserDocument {
   category?: 'id_card' | 'certificate' | 'license' | 'contract' | 'other';
 }
 
+export interface BiometricCredential {
+  id: string;
+  credentialId: string;
+  publicKeySpkiBase64: string;
+  algorithm: number;
+  transports?: string[];
+  deviceLabel: string;
+  counter: number;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface BiometricDeviceSummary {
+  id: string;
+  deviceLabel: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface FaceTemplate {
+  version: number;
+  descriptors: number[][];
+  centroid: number[];
+  enrolledAt: string;
+  updatedAt: string;
+  deviceLabel?: string;
+}
+
 export interface WorkLocation {
   id: string;
   name: string;           // ชื่อตำแหน่ง/จุดปฏิบัติงาน เช่น "ศูนย์สั่งการกู้ชีพ-กู้ภัย 1669 (สำนักงานใหญ่)"
@@ -216,6 +244,13 @@ export interface User {
   passwordPolicy?: 'bcrypt-12' | 'disabled';
   passwordUpdatedAt?: string;
   documents?: UserDocument[];      // เอกสารแนบของผู้ใช้งาน
+  faceTemplate?: FaceTemplate;     // ข้อมูลอัตลักษณ์ใบหน้า (เฉพาะฝั่งเซิร์ฟเวอร์)
+  biometricCredentials?: BiometricCredential[]; // ข้อมูลลายนิ้วมือ WebAuthn (เฉพาะฝั่งเซิร์ฟเวอร์)
+  hasFaceId?: boolean;
+  faceEnrolledAt?: string;
+  hasFingerprint?: boolean;
+  fingerprintCount?: number;
+  biometricDevices?: BiometricDeviceSummary[];
   lastLoginAt?: string;
   lastLoginIp?: string;
   lastLoginDevice?: string;
@@ -324,6 +359,21 @@ export interface AdminDirectoryAccount {
   role: Role;
   position: string;
   employeeCode: string;
+  hasFaceId?: boolean;
+  hasFingerprint?: boolean;
+}
+
+export interface AccountDirectoryEntry {
+  id: string;
+  username: string;
+  fullName: string;
+  role: Role;
+  departmentId: string;
+  departmentName: string;
+  position: string;
+  employeeCode: string;
+  hasFaceId: boolean;
+  hasFingerprint: boolean;
 }
 
 export type AuditAction =
@@ -336,6 +386,10 @@ export type AuditAction =
   | 'PASSWORD_CHANGE'
   | 'PASSWORD_RESET'
   | 'PASSWORD_REMOVE'
+  | 'FACE_ID_ENROLLED'
+  | 'FACE_ID_REMOVED'
+  | 'FINGERPRINT_ENROLLED'
+  | 'FINGERPRINT_REMOVED'
   | 'USER_MUTATION'
   | 'ROLE_CHANGE'
   | 'STATUS_CHANGE'

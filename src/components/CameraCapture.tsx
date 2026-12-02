@@ -716,7 +716,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
 
     ctx.fillStyle = '#fde68a';
     ctx.font = `600 ${lineFontSize}px monospace`;
-    ctx.fillText(`ละติจูด-ลองติจูด: ${latText}, ${lonText}`, textX, curY);
+    ctx.fillText(`ละติจูด-ลองจิจูด: ${latText}, ${lonText}`, textX, curY);
     curY += lineGap;
 
     ctx.fillStyle = '#f1f5f9';
