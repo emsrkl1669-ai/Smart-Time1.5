@@ -1,6 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { User, Department, AttendanceRecord, SystemSettings, isAdminRole, isEmployeeRole, isVolunteerRole } from '../types';
-import { api, type TelemetrySnapshot, type StatusMonitorSnapshot } from '../services/api';
+import {
+  User,
+  Department,
+  AttendanceRecord,
+  SystemSettings,
+  isAdminRole,
+  isSuperAdminRole,
+  isManagerRole,
+  isEmployeeRole,
+  isVolunteerRole,
+  normalizeRole,
+  getRoleLabelThai,
+} from '../types';
 import { getThaiDateOffsetStr, getThaiDateTime } from '../utils/thaiTime';
 import {
   Users,
@@ -18,10 +29,14 @@ import {
   BarChart3,
   ShieldCheck,
   Laptop,
-  Database,
-  Activity,
-  RefreshCw,
-  Trash2,
+  Search,
+  LogIn,
+  LogOut,
+  Phone,
+  KeyRound,
+  ScanFace,
+  Fingerprint,
+  FileText,
 } from 'lucide-react';
 
 interface AdminOverviewProps {
@@ -31,13 +46,27 @@ interface AdminOverviewProps {
   settings?: SystemSettings | null;
   isManager?: boolean;
   departmentName?: string;
-  telemetry?: TelemetrySnapshot;
-  statusMonitor?: StatusMonitorSnapshot;
-  onRefreshTelemetry?: () => void;
-  onTestFirestore?: () => Promise<void>;
   onNavigateTab: (
     tab: 'users' | 'personnel' | 'attendance' | 'locations' | 'map' | 'reports' | 'line' | 'audit'
   ) => void;
+}
+
+function summarizeEarliestUserDays(checkInRecs: AttendanceRecord[], standardCheckIn: string) {
+  const earliestByUserDay = new Map<string, AttendanceRecord>();
+  for (const r of checkInRecs) {
+    if (r.type !== 'check_in' || !r.date || !r.userId) continue;
+    const key = `${r.date}::${r.userId}`;
+    const existing = earliestByUserDay.get(key);
+    if (!existing || (r.time || '99:99:99') < (existing.time || '99:99:99')) {
+      earliestByUserDay.set(key, r);
+    }
+  }
+  const uniqueEntries = Array.from(earliestByUserDay.values());
+  return {
+    employee: uniqueEntries.filter((r) => isEmployeeRole(r.userRole)).length,
+    volunteer: uniqueEntries.filter((r) => isVolunteerRole(r.userRole)).length,
+    late: uniqueEntries.filter((r) => (r.time || '').slice(0, 5) > standardCheckIn).length,
+  };
 }
 
 export const AdminOverview: React.FC<AdminOverviewProps> = ({
@@ -47,10 +76,6 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   settings,
   isManager = false,
   departmentName,
-  telemetry,
-  statusMonitor,
-  onRefreshTelemetry,
-  onTestFirestore,
   onNavigateTab,
 }) => {
   const thaiNow = getThaiDateTime();
@@ -60,31 +85,10 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   const standardCheckOut = settings?.standardCheckOutTime || '17:30';
 
   const [chartPeriod, setChartPeriod] = useState<'daily' | 'monthly' | 'yearly'>('daily');
-  const [probeMessage, setProbeMessage] = useState<string | null>(null);
-  const [isProbing, setIsProbing] = useState(false);
-
-  const cacheStats = api.getCacheStats();
-  const totalSystemRecords = users.length + records.length + departments.length;
-
-  const handleRunFirestoreTest = async () => {
-    if (!onTestFirestore) return;
-    setIsProbing(true);
-    setProbeMessage(null);
-    try {
-      await onTestFirestore();
-      setProbeMessage('ตรวจสอบการเชื่อมต่อ Cloud Firestore และโหมด Failover เสร็จสมบูรณ์');
-    } catch {
-      setProbeMessage('ไม่สามารถเชื่อมต่อ Cloud Firestore ได้ในขณะนี้ — ระบบใช้ฐานข้อมูลกลาง/API สำรองอัตโนมัติ');
-    } finally {
-      setIsProbing(false);
-    }
-  };
-
-  const handlePurgeAndRefresh = () => {
-    api.clearCache();
-    onRefreshTelemetry?.();
-    setProbeMessage('ล้างหน่วยความจำ Cache 5 นาที และดึงข้อมูลล่าสุดเรียบร้อยแล้ว');
-  };
+  const [checkInFeedFilter, setCheckInFeedFilter] = useState<'all' | 'today' | 'check_in' | 'check_out'>('all');
+  const [checkInFeedSearch, setCheckInFeedSearch] = useState('');
+  const [userOverviewSearch, setUserOverviewSearch] = useState('');
+  const [userOverviewRole, setUserOverviewRole] = useState('all');
 
   const todayRecords = useMemo(() => records.filter((r) => r.date === todayStr), [records, todayStr]);
 
@@ -93,6 +97,9 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     const activeAll = users.filter((u) => u.status === 'active');
     const employeesCount = users.filter((u) => isEmployeeRole(u.role) && u.status === 'active').length;
     const volunteersCount = users.filter((u) => isVolunteerRole(u.role) && u.status === 'active').length;
+    const adminsAndManagersCount = users.filter(
+      (u) => (isAdminRole(u.role) || isManagerRole(u.role)) && u.status === 'active'
+    ).length;
 
     const todayCheckIns = todayRecords.filter((r) => r.type === 'check_in');
     const todayCheckOuts = todayRecords.filter((r) => r.type === 'check_out');
@@ -122,9 +129,11 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     const volunteerMissionsToday = todayRecords.filter((r) => isVolunteerRole(r.userRole)).length;
 
     return {
+      totalAllUsers: users.length,
       totalActive: activeAll.length,
       employeesCount,
       volunteersCount,
+      adminsAndManagersCount,
       checkedInUsersTodayCount,
       todayCheckInCount: todayCheckIns.length,
       todayCheckOutCount: todayCheckOuts.length,
@@ -135,6 +144,59 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
       volunteerMissionsTotal,
     };
   }, [users, records, todayRecords, standardCheckIn, standardCheckOut, nowHm]);
+
+  // Latest check-in / check-out records sorted descending for immediate Admin visibility
+  const sortedAttendanceFeed = useMemo(() => {
+    const q = checkInFeedSearch.trim().toLowerCase();
+    return [...records]
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .filter((r) => {
+        if (checkInFeedFilter === 'today' && r.date !== todayStr) return false;
+        if (checkInFeedFilter === 'check_in' && r.type !== 'check_in') return false;
+        if (checkInFeedFilter === 'check_out' && r.type !== 'check_out') return false;
+        if (q) {
+          const hit =
+            (r.userName || '').toLowerCase().includes(q) ||
+            (r.departmentName || '').toLowerCase().includes(q) ||
+            (r.locationName || '').toLowerCase().includes(q) ||
+            (r.note || '').toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        return true;
+      });
+  }, [records, checkInFeedFilter, checkInFeedSearch, todayStr]);
+
+  // Map userId -> today's latest check-in / attendance record
+  const latestRecordByUserMap = useMemo(() => {
+    const map = new Map<string, AttendanceRecord>();
+    const sorted = [...records].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+    for (const r of sorted) {
+      if (r.userId && !map.has(r.userId)) {
+        map.set(r.userId, r);
+      }
+    }
+    return map;
+  }, [records]);
+
+  const filteredOverviewUsers = useMemo(() => {
+    const q = userOverviewSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      if (userOverviewRole !== 'all' && normalizeRole(u.role) !== userOverviewRole) return false;
+      if (q) {
+        const hit =
+          (u.fullName || '').toLowerCase().includes(q) ||
+          (u.username || '').toLowerCase().includes(q) ||
+          (u.employeeCode || '').toLowerCase().includes(q) ||
+          (u.departmentName || '').toLowerCase().includes(q) ||
+          (u.position || '').toLowerCase().includes(q) ||
+          (u.phoneNumber || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [users, userOverviewSearch, userOverviewRole]);
 
   // Latest GPS position per unique user
   const latestLocationsByUser = useMemo(() => {
@@ -156,21 +218,18 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   const mapLon = activeMapRec?.longitude || 100.594069;
 
   // Chart data: Daily (last 7 days), Monthly (last 12 months), Yearly (last 5 years)
+  // Deduplicates by earliest check-in per user per day so multi-scan days never inflate late counts
   const chartData = useMemo(() => {
     if (chartPeriod === 'daily') {
       const items: { label: string; key: string; employee: number; volunteer: number; late: number }[] = [];
       for (let offset = 6; offset >= 0; offset--) {
         const dStr = getThaiDateOffsetStr(offset);
         const dayRecs = records.filter((r) => r.date === dStr && r.type === 'check_in');
-        const emp = dayRecs.filter((r) => isEmployeeRole(r.userRole)).length;
-        const vol = dayRecs.filter((r) => isVolunteerRole(r.userRole)).length;
-        const late = dayRecs.filter((r) => (r.time || '').slice(0, 5) > standardCheckIn).length;
+        const summary = summarizeEarliestUserDays(dayRecs, standardCheckIn);
         items.push({
           key: dStr,
           label: dStr.slice(5), // MM-DD
-          employee: emp,
-          volunteer: vol,
-          late,
+          ...summary,
         });
       }
       return items;
@@ -186,12 +245,11 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
         const m = d.getUTCMonth() + 1;
         const ym = `${y}-${String(m).padStart(2, '0')}`;
         const mRecs = records.filter((r) => (r.date || '').startsWith(ym) && r.type === 'check_in');
+        const summary = summarizeEarliestUserDays(mRecs, standardCheckIn);
         items.push({
           key: ym,
           label: `${thaiMonths[m - 1]} ${String(y + 543).slice(-2)}`,
-          employee: mRecs.filter((r) => isEmployeeRole(r.userRole)).length,
-          volunteer: mRecs.filter((r) => isVolunteerRole(r.userRole)).length,
-          late: mRecs.filter((r) => (r.time || '').slice(0, 5) > standardCheckIn).length,
+          ...summary,
         });
       }
       return items;
@@ -203,12 +261,11 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     for (let y = curYear - 4; y <= curYear; y++) {
       const yStr = String(y);
       const yRecs = records.filter((r) => (r.date || '').startsWith(yStr) && r.type === 'check_in');
+      const summary = summarizeEarliestUserDays(yRecs, standardCheckIn);
       items.push({
         key: yStr,
         label: `พ.ศ. ${y + 543}`,
-        employee: yRecs.filter((r) => isEmployeeRole(r.userRole)).length,
-        volunteer: yRecs.filter((r) => isVolunteerRole(r.userRole)).length,
-        late: yRecs.filter((r) => (r.time || '').slice(0, 5) > standardCheckIn).length,
+        ...summary,
       });
     }
     return items;
@@ -279,108 +336,19 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
         </div>
       </div>
 
-      {/* Firestore & 5-Min Cache Telemetry Monitor Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-slate-100 text-indigo-600 shrink-0">
-              <Database className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                ติดตามสถานะฐานข้อมูล Cloud Firestore &amp; ระบบ Cache 5 นาที
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                ลด Read Quota ด้วย Cache อัตโนมัติ 5 นาที, Retry 3 ครั้ง และ Failover ไปยัง API Server สำรอง
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {onTestFirestore && (
-              <button
-                type="button"
-                disabled={isProbing}
-                onClick={handleRunFirestoreTest}
-                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-              >
-                <Activity className={`w-3.5 h-3.5 text-indigo-600 ${isProbing ? 'animate-spin' : ''}`} />
-                <span>ทดสอบเชื่อมต่อ Firestore</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handlePurgeAndRefresh}
-              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>ล้าง Cache &amp; รีเฟรช</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <span className="text-[11px] text-slate-500 block">จำนวนผู้ใช้งาน</span>
-            <span className="text-lg font-bold text-slate-900 tabular-nums">{users.length}</span>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <span className="text-[11px] text-slate-500 block">จำนวนข้อมูลรวม</span>
-            <span className="text-lg font-bold text-slate-900 tabular-nums">{totalSystemRecords}</span>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <span className="text-[11px] text-slate-500 block">สถานะการเชื่อมต่อ</span>
-            <span className="text-xs font-bold text-slate-900 block mt-1 truncate" title={statusMonitor?.label}>
-              {statusMonitor?.label || (telemetry?.connected ? 'เชื่อมต่อสำเร็จ' : 'ใช้งานผ่าน Cache')}
-            </span>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <span className="text-[11px] text-slate-500 block">Firestore Read / Write</span>
-            <span className="text-lg font-bold text-indigo-700 tabular-nums">
-              {telemetry?.reads ?? 0} / {telemetry?.writes ?? 0}
-            </span>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <span className="text-[11px] text-slate-500 block">Cache Hit (ลด Read)</span>
-            <span className="text-lg font-bold text-emerald-700 tabular-nums">
-              {telemetry?.cacheHits ?? 0} ({cacheStats.hitRate}%)
-            </span>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <span className="text-[11px] text-slate-500 block">Error / API Fallback</span>
-            <span
-              className={`text-lg font-bold tabular-nums ${
-                (telemetry?.errors ?? 0) > 0 ? 'text-rose-600' : 'text-slate-900'
-              }`}
-            >
-              {telemetry?.errors ?? 0} / {telemetry?.apiFallbacks ?? 0}
-            </span>
-          </div>
-        </div>
-
-        {(probeMessage || telemetry?.lastError) && (
-          <div className="text-[11px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 flex flex-wrap items-center justify-between gap-2">
-            <span>{probeMessage || `สถานะล่าสุด: ${telemetry?.lastError}`}</span>
-            {statusMonitor?.updatedAt && (
-              <span className="text-slate-400 font-mono tabular-nums">
-                {new Date(statusMonitor.updatedAt).toLocaleTimeString('th-TH')}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-
       {/* 8 Enterprise KPIs Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">พนักงานทั้งหมด</span>
+            <span className="text-xs font-semibold text-slate-500">ผู้ใช้งานทั้งหมดทุกคน</span>
             <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
               <Users className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2">{metrics.employeesCount}</p>
-          <p className="text-[11px] text-indigo-600 font-medium mt-0.5">พนักงานประจำใช้งานปกติ</p>
+          <p className="text-2xl font-bold text-slate-900 mt-2">{metrics.totalAllUsers}</p>
+          <p className="text-[11px] text-indigo-600 font-medium mt-0.5">
+            พนักงาน {metrics.employeesCount} • อาสา {metrics.volunteersCount} • บริหาร {metrics.adminsAndManagersCount}
+          </p>
         </div>
 
         <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-2xs">
@@ -670,6 +638,372 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
               })
             )}
           </div>
+        </div>
+      </div>
+
+      {/* All Users Check-In / Check-Out Live Results Feed */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-bold text-slate-900 text-sm sm:text-base flex items-center gap-2">
+              <LogIn className="w-5 h-5 text-emerald-600 shrink-0" />
+              <span>บันทึกการลงเวลาเข้า-ออกของผู้ใช้งานทั้งหมด ({sortedAttendanceFeed.length} รายการ)</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              แสดงผลการลงเวลาเข้า-ออกของพนักงาน อาสาสมัคร หัวหน้าแผนก และแอดมินทุกคนแบบเรียลไทม์
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={checkInFeedSearch}
+                onChange={(e) => setCheckInFeedSearch(e.target.value)}
+                placeholder="ค้นหาชื่อ แผนก สถานที่..."
+                className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setCheckInFeedFilter('all')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  checkInFeedFilter === 'all' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                ทั้งหมด ({records.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckInFeedFilter('check_in')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  checkInFeedFilter === 'check_in' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                เข้างาน ({records.filter((r) => r.type === 'check_in').length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckInFeedFilter('check_out')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  checkInFeedFilter === 'check_out' ? 'bg-white text-rose-700 shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                ออกงาน ({records.filter((r) => r.type === 'check_out').length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckInFeedFilter('today')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  checkInFeedFilter === 'today' ? 'bg-white text-sky-700 shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                วันนี้ ({todayRecords.length})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('attendance')}
+              className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold cursor-pointer"
+            >
+              ดูตารางทั้งหมด &rarr;
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-2xl border border-slate-200 max-h-[380px] overflow-y-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 sticky top-0 z-10">
+              <tr>
+                <th className="py-2.5 px-3">ผู้ลงเวลา</th>
+                <th className="py-2.5 px-3">ประเภท</th>
+                <th className="py-2.5 px-3">วัน - เวลา</th>
+                <th className="py-2.5 px-3">สถานที่ / พิกัด GPS</th>
+                <th className="py-2.5 px-3">อุปกรณ์ / หมายเหตุ</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {sortedAttendanceFeed.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-8 text-center text-slate-400">
+                    ไม่พบบันทึกการลงเวลาตามเงื่อนไขที่เลือก
+                  </td>
+                </tr>
+              ) : (
+                sortedAttendanceFeed.slice(0, 50).map((r) => {
+                  const isCheckIn = r.type === 'check_in';
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50/80 transition">
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-2.5">
+                          {r.photo ? (
+                            <img
+                              src={r.photo}
+                              alt={r.userName}
+                              className="w-8 h-8 rounded-lg object-cover border border-slate-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-8 h-8 rounded-lg bg-slate-200 flex items-center justify-center text-slate-600 font-bold text-[11px] shrink-0">
+                              {(r.userName || '?').slice(0, 1)}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 truncate">{r.userName}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {getRoleLabelThai(r.userRole)} • {r.departmentName}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                            isCheckIn
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border border-rose-200'
+                          }`}
+                        >
+                          {isCheckIn ? <LogIn className="w-3 h-3" /> : <LogOut className="w-3 h-3" />}
+                          {isCheckIn ? 'เข้างาน' : 'ออกงาน'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                        <div className="font-semibold">{r.date}</div>
+                        <div className="text-[11px] text-slate-500">{r.time} น.</div>
+                      </td>
+                      <td className="py-2.5 px-3 max-w-[220px]">
+                        <div className="text-slate-700 truncate font-medium">{r.locationName}</div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {Number.isFinite(Number(r.latitude)) ? Number(r.latitude).toFixed(4) : '-'},{' '}
+                          {Number.isFinite(Number(r.longitude)) ? Number(r.longitude).toFixed(4) : '-'}
+                          {r.isWithinGeofence !== undefined && (
+                            <span className={r.isWithinGeofence ? ' text-emerald-600 ml-1' : ' text-amber-600 ml-1'}>
+                              ({r.isWithinGeofence ? 'ในพื้นที่' : 'นอกพื้นที่'})
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 max-w-[200px]">
+                        <div className="text-[10px] text-slate-600 truncate">
+                          {r.deviceInfo || r.deviceOs || 'ไม่ระบุอุปกรณ์'}
+                          {r.ipAddress ? ` • ${r.ipAddress}` : ''}
+                        </div>
+                        {r.note && <div className="text-[10px] text-slate-500 truncate">{r.note}</div>}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Complete User Data Visibility Table for Admin / Manager */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-bold text-slate-900 text-sm sm:text-base flex items-center gap-2">
+              <Users className="w-5 h-5 text-indigo-600 shrink-0" />
+              <span>
+                {isManager
+                  ? `ข้อมูลผู้ใช้งานทั้งหมดในแผนก (${filteredOverviewUsers.length}/${users.length} คน)`
+                  : `ข้อมูลทั้งหมดของผู้ใช้งานทุกคนในระบบ (${filteredOverviewUsers.length}/${users.length} คน)`}
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              แสดงข้อมูลบัญชี บทบาท แผนก เบอร์ติดต่อ สถานะรหัสผ่าน/สแกนใบหน้า/ลายนิ้วมือ ประวัติลงเวลาล่าสุด และการเข้าสู่ระบบของทุกคน
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={userOverviewSearch}
+                onChange={(e) => setUserOverviewSearch(e.target.value)}
+                placeholder="ค้นหาชื่อ, @username, รหัส..."
+                className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <select
+              value={userOverviewRole}
+              onChange={(e) => setUserOverviewRole(e.target.value)}
+              className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-700"
+            >
+              <option value="all">ทุกบทบาท ({users.length})</option>
+              <option value="ROLE_EMPLOYEE">พนักงาน</option>
+              <option value="ROLE_VOLUNTEER">อาสาสมัคร</option>
+              <option value="ROLE_MANAGER">หัวหน้าแผนก (Manager)</option>
+              <option value="ROLE_ADMIN">ผู้ดูแลระบบ (Admin)</option>
+              <option value="ROLE_SUPER_ADMIN">Super Admin</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('personnel')}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              ทะเบียนบุคลากร &rarr;
+            </button>
+
+            {!isManager && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('users')}
+                className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold cursor-pointer"
+              >
+                จัดการผู้ใช้ &rarr;
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-2xl border border-slate-200 max-h-[420px] overflow-y-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 sticky top-0 z-10">
+              <tr>
+                <th className="py-2.5 px-3">ชื่อ-นามสกุล / บัญชี</th>
+                <th className="py-2.5 px-3">บทบาท / แผนก / ตำแหน่ง</th>
+                <th className="py-2.5 px-3">เบอร์โทร / จุดปฏิบัติงาน</th>
+                <th className="py-2.5 px-3">วิธีเข้าสู่ระบบ / เอกสาร</th>
+                <th className="py-2.5 px-3">ลงเวลาล่าสุด</th>
+                <th className="py-2.5 px-3">สถานะ & เข้าใช้งานล่าสุด</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredOverviewUsers.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-slate-400">
+                    ไม่พบข้อมูลผู้ใช้งานตามเงื่อนไขที่ค้นหา
+                  </td>
+                </tr>
+              ) : (
+                filteredOverviewUsers.map((u) => {
+                  const latestAtt = latestRecordByUserMap.get(u.id);
+                  const docsCount = Array.isArray(u.documents) ? u.documents.length : 0;
+                  const roleNorm = normalizeRole(u.role, u.position);
+                  return (
+                    <tr key={u.id} className="hover:bg-slate-50/80 transition">
+                      <td className="py-2.5 px-3">
+                        <div className="font-bold text-slate-900">{u.fullName}</div>
+                        <div className="text-[11px] font-mono text-indigo-700">
+                          @{u.username} <span className="text-slate-400">• {u.employeeCode || '-'}</span>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold mb-1 ${
+                            isSuperAdminRole(roleNorm)
+                              ? 'bg-purple-100 text-purple-800'
+                              : isAdminRole(roleNorm)
+                              ? 'bg-amber-100 text-amber-800'
+                              : isManagerRole(roleNorm)
+                              ? 'bg-sky-100 text-sky-800'
+                              : isVolunteerRole(roleNorm)
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-indigo-100 text-indigo-800'
+                          }`}
+                        >
+                          {getRoleLabelThai(roleNorm)}
+                        </span>
+                        <div className="text-[11px] font-medium text-slate-700">{u.departmentName || '-'}</div>
+                        <div className="text-[10px] text-slate-500 truncate max-w-[180px]">{u.position || '-'}</div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="text-[11px] text-slate-700 flex items-center gap-1">
+                          <Phone className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span>{u.phoneNumber || '-'}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate max-w-[180px] mt-0.5">
+                          {u.assignedLocationName || 'ไม่จำกัดจุดปฏิบัติงาน'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                              u.passwordDisabled
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            <KeyRound className="w-2.5 h-2.5" />
+                            {u.passwordDisabled ? 'ปิดรหัส' : 'รหัสผ่าน'}
+                          </span>
+                          {u.hasFaceId && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <ScanFace className="w-2.5 h-2.5" /> Face ID
+                            </span>
+                          )}
+                          {u.hasFingerprint && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-50 text-sky-700 border border-sky-200">
+                              <Fingerprint className="w-2.5 h-2.5" /> ลายนิ้วมือ ({u.fingerprintCount || 1})
+                            </span>
+                          )}
+                          {docsCount > 0 && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              <FileText className="w-2.5 h-2.5" /> {docsCount} เอกสาร
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {latestAtt ? (
+                          <div className="space-y-0.5">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                latestAtt.type === 'check_in'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
+                            >
+                              {latestAtt.type === 'check_in' ? 'เข้างาน' : 'ออกงาน'} • {latestAtt.date} {latestAtt.time}
+                            </span>
+                            <div className="text-[10px] text-slate-500 truncate max-w-[170px]">{latestAtt.locationName}</div>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">ยังไม่มีประวัติลงเวลา</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap items-center gap-1 mb-0.5">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              u.status === 'active'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-rose-50 text-rose-700 border border-rose-200'
+                            }`}
+                          >
+                            {u.status === 'active' ? 'ใช้งานปกติ' : 'ระงับสิทธิ์'}
+                          </span>
+                          {u.account_locked && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700">
+                              ถูกล็อก
+                            </span>
+                          )}
+                        </div>
+                        {u.lastLoginAt ? (
+                          <div className="text-[10px] text-slate-500 font-mono">
+                            {getThaiDateTime(u.lastLoginAt).formattedDateTime}
+                            {u.lastLoginIp ? ` (${u.lastLoginIp})` : ''}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-slate-400">ยังไม่เคยเข้าสู่ระบบ</div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 

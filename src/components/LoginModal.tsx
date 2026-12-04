@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import QRCode from 'qrcode';
+import jsQR from 'jsqr';
 import {
   LogIn,
   Key,
@@ -30,6 +31,8 @@ import {
   ExternalLink,
   CheckCircle2,
   UserPlus,
+  Link2,
+  Upload,
 } from 'lucide-react';
 import {
   api,
@@ -60,17 +63,19 @@ import {
 
 interface LoginModalProps {
   onLoginSuccess?: (user: User) => void;
+  onVerifyCodeScanned?: (code: string) => void;
 }
 
-type AuthMode = 'password' | 'face' | 'fingerprint';
+type AuthMode = 'password' | 'qr_link' | 'face' | 'fingerprint';
 type DirectoryFilter = 'all' | 'admin' | 'employee' | 'volunteer';
 
-export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
-  const { login, loginWithFaceId, loginWithFingerprint, sessionError, clearSessionError } = useAuth();
+export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess, onVerifyCodeScanned }) => {
+  const { login, loginWithFaceId, loginWithFingerprint, loginWithLinkToken, sessionError, clearSessionError } = useAuth();
 
   const [authMode, setAuthMode] = useState<AuthMode>('password');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [linkInput, setLinkInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [capsLockOn, setCapsLockOn] = useState(false);
   const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMePreference());
@@ -114,6 +119,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
+
+  // QR Scanner state
+  const [qrScanning, setQrScanning] = useState(false);
+  const [qrScannerError, setQrScannerError] = useState<string | null>(null);
+  const qrVideoRef = useRef<HTMLVideoElement | null>(null);
+  const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const qrStreamRef = useRef<MediaStream | null>(null);
+  const qrScanLoopRef = useRef<number | null>(null);
+  const qrFileInputRef = useRef<HTMLInputElement | null>(null);
+  const qrHandlingLockRef = useRef<boolean>(false);
 
   // Fingerprint state
   const [fingerprintAutoDetect, setFingerprintAutoDetect] = useState(false);
@@ -175,31 +190,270 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
     }
   };
 
+  const stopQrScanner = () => {
+    if (qrScanLoopRef.current !== null) {
+      window.clearInterval(qrScanLoopRef.current);
+      qrScanLoopRef.current = null;
+    }
+    if (qrStreamRef.current) {
+      qrStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      qrStreamRef.current = null;
+    }
+    if (qrVideoRef.current) {
+      qrVideoRef.current.srcObject = null;
+    }
+    setQrScanning(false);
+    qrHandlingLockRef.current = false;
+  };
+
   // Start/stop camera automatically based on active mode
   useEffect(() => {
     if (authMode === 'face') {
+      stopQrScanner();
       void startFaceCamera();
     } else {
       stopFaceCamera();
+      if (authMode !== 'qr_link') {
+        stopQrScanner();
+      }
     }
     return () => {
       stopFaceCamera();
+      stopQrScanner();
     };
   }, [authMode]);
 
-  // Initial URL params, QR code, and biometric support check
+  const handleDecodedQrOrLink = async (rawValue: string) => {
+    const clean = String(rawValue || '').trim();
+    if (!clean || qrHandlingLockRef.current) return;
+
+    let parsedUrl: URL | null = null;
+    if (clean.includes('://') || clean.startsWith('/?') || clean.includes('?')) {
+      try {
+        parsedUrl = new URL(
+          clean.startsWith('http://') || clean.startsWith('https://')
+            ? clean
+            : `https://local.app/${clean.replace(/^\/+/, '')}`
+        );
+      } catch {}
+    }
+
+    const tokenParam = parsedUrl?.searchParams.get('t') || parsedUrl?.searchParams.get('token');
+    const verifyParam = parsedUrl?.searchParams.get('verify');
+    const userParam = parsedUrl?.searchParams.get('u') || parsedUrl?.searchParams.get('username');
+
+    if (verifyParam) {
+      stopQrScanner();
+      if (onVerifyCodeScanned) {
+        onVerifyCodeScanned(verifyParam);
+      }
+      return;
+    }
+
+    if (clean.startsWith('ST-') && clean.length >= 10) {
+      stopQrScanner();
+      if (onVerifyCodeScanned) {
+        onVerifyCodeScanned(clean);
+      }
+      return;
+    }
+
+    if (tokenParam || clean.startsWith('st1.')) {
+      qrHandlingLockRef.current = true;
+      setIsLoading(true);
+      setErrorMsg(null);
+      setSuccessMsg('ตรวจพบลิงก์ / QR เข้าสู่ระบบส่วนตัว กำลังยืนยันตัวตน...');
+      try {
+        const res = await loginWithLinkToken(tokenParam || clean, rememberMe);
+        stopQrScanner();
+        onLoginSuccess?.(res.user);
+      } catch (err: any) {
+        setSuccessMsg(null);
+        setErrorMsg(err?.message || 'ไม่สามารถเข้าสู่ระบบด้วยลิงก์หรือ QR Code นี้ได้');
+      } finally {
+        setIsLoading(false);
+        qrHandlingLockRef.current = false;
+      }
+      return;
+    }
+
+    if (userParam) {
+      const cleanedU = normalizeIdentifier(userParam);
+      stopQrScanner();
+      setUsername(cleanedU);
+      setAuthMode('password');
+      setWelcomeUserPrompt(`ตรวจพบ QR บัญชี @${cleanedU} กรุณากรอกรหัสผ่านหรือสแกน Face ID / ลายนิ้วมือ`);
+      setTimeout(() => passwordInputRef.current?.focus(), 60);
+      return;
+    }
+
+    const matchedAcct = allAccounts.find(
+      (a) =>
+        a.username.toLowerCase() === clean.toLowerCase() ||
+        a.employeeCode.toLowerCase() === clean.toLowerCase() ||
+        a.id.toLowerCase() === clean.toLowerCase()
+    );
+    if (matchedAcct) {
+      stopQrScanner();
+      handleSelectAccount(matchedAcct);
+      setAuthMode('password');
+      return;
+    }
+
+    setQrScannerError('QR Code นี้ไม่ใช่ลิงก์เข้าสู่ระบบ Smart Time กรุณาสแกน QR ประจำตัวพนักงานหรือสแกนลิงก์ที่ได้รับ');
+  };
+
+  const startQrCameraScanner = async () => {
+    stopQrScanner();
+    setQrScannerError(null);
+    setErrorMsg(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setQrScannerError('เบราว์เซอร์นี้ไม่รองรับการเปิดกล้อง กรุณาเลือกไฟล์รูปภาพ QR Code หรือวางลิงก์แทน');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 720 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+      qrStreamRef.current = stream;
+      setQrScanning(true);
+
+      setTimeout(async () => {
+        if (!qrVideoRef.current) return;
+        qrVideoRef.current.srcObject = stream;
+        await qrVideoRef.current.play().catch(() => {});
+
+        const BarcodeDetectorCtor = (window as any).BarcodeDetector;
+        const detector = BarcodeDetectorCtor ? new BarcodeDetectorCtor({ formats: ['qr_code'] }) : null;
+
+        qrScanLoopRef.current = window.setInterval(async () => {
+          const video = qrVideoRef.current;
+          const canvas = qrCanvasRef.current;
+          if (!video || !canvas || video.readyState < 2 || qrHandlingLockRef.current) return;
+          const w = video.videoWidth || 480;
+          const h = video.videoHeight || 480;
+          if (!w || !h) return;
+
+          try {
+            if (detector) {
+              const detected = await detector.detect(video);
+              if (Array.isArray(detected) && detected.length > 0 && detected[0]?.rawValue) {
+                void handleDecodedQrOrLink(detected[0].rawValue);
+                return;
+              }
+            }
+          } catch {}
+
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return;
+          canvas.width = w;
+          canvas.height = h;
+          ctx.drawImage(video, 0, 0, w, h);
+          const imageData = ctx.getImageData(0, 0, w, h);
+          const decoded = jsQR(imageData.data, imageData.width, imageData.height, {
+            inversionAttempts: 'attemptBoth',
+          });
+          if (decoded?.data) {
+            void handleDecodedQrOrLink(decoded.data);
+          }
+        }, 200);
+      }, 60);
+    } catch (err: any) {
+      stopQrScanner();
+      const name = String(err?.name || '');
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setQrScannerError('กรุณาอนุญาตสิทธิ์กล้องเพื่อสแกน QR Code หรืออัปโหลดภาพ QR Code แทน');
+      } else {
+        setQrScannerError('ไม่สามารถเปิดกล้องสแกนได้ กรุณาอัปโหลดรูปภาพ QR Code หรือวางลิงก์เข้าสู่ระบบ');
+      }
+    }
+  };
+
+  const handleQrImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setQrScannerError(null);
+    setErrorMsg(null);
+
+    const img = new Image();
+    const objUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        const maxDim = 1024;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setQrScannerError('ไม่สามารถอ่านรูปภาพ QR Code ได้');
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const decoded = jsQR(imageData.data, imageData.width, imageData.height, {
+          inversionAttempts: 'attemptBoth',
+        });
+        if (decoded?.data) {
+          void handleDecodedQrOrLink(decoded.data);
+        } else {
+          setQrScannerError('ไม่พบ QR Code ในภาพที่เลือก กรุณาลองเลือกภาพที่คมชัดขึ้น');
+        }
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      setQrScannerError('ไฟล์ภาพไม่ถูกต้อง กรุณาเลือกไฟล์รูปภาพ QR Code');
+    };
+    img.src = objUrl;
+  };
+
+  // Initial URL params (?t= auto-login, ?u= pre-fill), QR code, and biometric support check
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
+      const tokenParam = params.get('t') || params.get('token');
       const urlUser = params.get('u') || params.get('username');
-      const cleanedUrlUser = urlUser ? normalizeIdentifier(urlUser) : '';
-      if (cleanedUrlUser) {
-        setUsername(cleanedUrlUser);
-        setWelcomeUserPrompt(`ยินดีต้อนรับ @${cleanedUrlUser} กรุณายืนยันตัวตนเพื่อเข้าใช้งาน`);
+
+      if (tokenParam) {
+        // Strip token from browser address bar immediately
+        window.history.replaceState({}, document.title, window.location.pathname);
+        setLinkInput(tokenParam);
+        setIsLoading(true);
+        setSuccessMsg('ตรวจพบลิงก์เข้าสู่ระบบส่วนตัว กำลังเข้าสู่ระบบ...');
+        void loginWithLinkToken(tokenParam, rememberMe)
+          .then((res) => {
+            onLoginSuccess?.(res.user);
+          })
+          .catch((err: any) => {
+            setSuccessMsg(null);
+            setErrorMsg(err?.message || 'ลิงก์หรือ QR Code นี้ไม่ถูกต้องหรือถูกยกเลิกแล้ว');
+          })
+          .finally(() => {
+            setIsLoading(false);
+          });
       } else {
-        const remembered = getRememberedUsername();
-        if (remembered) {
-          setUsername(normalizeIdentifier(remembered) || remembered);
+        const cleanedUrlUser = urlUser ? normalizeIdentifier(urlUser) : '';
+        if (cleanedUrlUser) {
+          setUsername(cleanedUrlUser);
+          setWelcomeUserPrompt(`ยินดีต้อนรับ @${cleanedUrlUser} กรุณายืนยันตัวตนเพื่อเข้าใช้งาน`);
+        } else {
+          const remembered = getRememberedUsername();
+          if (remembered) {
+            setUsername(normalizeIdentifier(remembered) || remembered);
+          }
         }
       }
 
@@ -542,8 +796,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               )}
             </div>
             <p className="text-xs xl:text-sm text-slate-300 leading-relaxed">
-              • เข้าสู่ระบบด้วย <strong>รหัสผ่าน</strong>, <strong>สแกนใบหน้า (Face ID)</strong> หรือ <strong>ลายนิ้วมือ / Passkey</strong> ได้ทุกบัญชี<br />
-              • เข้ารหัส bcrypt 12 รอบ พร้อม JWT Token และซิงค์ข้อมูลเข้าฐานข้อมูลกลางแบบ Real-Time
+              • เข้าสู่ระบบได้ครบทุกรูปแบบ: <strong>ลิงก์ส่วนตัว</strong>, <strong>สแกน QR Code</strong>, <strong>รหัสผ่าน</strong>, <strong>Face ID</strong> และ <strong>ลายนิ้วมือ / Passkey</strong><br />
+              • บันทึกข้อมูลลงเวลาซ้ำซ้อนหลายชั้น รองรับโหมดออฟไลน์และซิงค์เข้าฐานข้อมูลกลางอัตโนมัติ
             </p>
           </div>
 
@@ -646,13 +900,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               role="tab"
               aria-selected={authMode === 'password'}
               onClick={() => handleSwitchMode('password')}
-              className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
                 authMode === 'password'
                   ? 'bg-white text-indigo-700 shadow-xs border border-indigo-200/70'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <Key className="w-4 h-4 shrink-0" />
+              <Key className="w-3.5 h-3.5 shrink-0" />
               <span>รหัสผ่าน</span>
             </button>
             <button
@@ -660,13 +914,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               role="tab"
               aria-selected={authMode === 'face'}
               onClick={() => handleSwitchMode('face')}
-              className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
                 authMode === 'face'
                   ? 'bg-white text-emerald-700 shadow-xs border border-emerald-200/70'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <ScanFace className="w-4 h-4 shrink-0" />
+              <ScanFace className="w-3.5 h-3.5 shrink-0" />
               <span>Face ID</span>
             </button>
             <button
@@ -674,13 +928,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
               role="tab"
               aria-selected={authMode === 'fingerprint'}
               onClick={() => handleSwitchMode('fingerprint')}
-              className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
                 authMode === 'fingerprint'
                   ? 'bg-white text-sky-700 shadow-xs border border-sky-200/70'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <Fingerprint className="w-4 h-4 shrink-0" />
+              <Fingerprint className="w-3.5 h-3.5 shrink-0" />
               <span>ลายนิ้วมือ</span>
             </button>
           </div>
@@ -770,15 +1024,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                   <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   <span>ผู้ดูแลระบบ ({adminAccounts.length})</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowStaffDirectory((v) => !v)}
-                  className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 inline-flex items-center gap-1 bg-white px-2 py-1 rounded-lg border border-indigo-200 cursor-pointer"
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  <span>เลือกพนักงาน/อาสา ({allAccounts.length})</span>
-                  {showStaffDirectory ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                 {adminAccounts.map((acct) => {
@@ -1019,6 +1264,126 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 <span>{isLoading ? 'กำลังตรวจสอบและเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วยรหัสผ่าน'}</span>
               </button>
             </form>
+          )}
+
+          {/* ================= MODE 2: PERSONAL LINK / QR CODE LOGIN ================= */}
+          {authMode === 'qr_link' && (
+            <div className="space-y-3">
+              <div className="p-3 rounded-2xl bg-violet-50/70 border border-violet-200 space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-violet-100 text-violet-700 shrink-0">
+                    <QrCode className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs leading-relaxed">
+                    <p className="font-bold text-violet-950">สแกน QR Code ประจำตัว หรือวางลิงก์เข้าสู่ระบบ</p>
+                    <p className="text-[11px] text-violet-800/80 mt-0.5">
+                      กดเปิดกล้องสแกนบัตร QR Code พนักงาน หรือเลือกรูปภาพ QR Code จากเครื่องเพื่อเข้าใช้งานทันทีโดยไม่ต้องพิมพ์รหัสผ่าน
+                    </p>
+                  </div>
+                </div>
+
+                {/* Live Camera QR Scanner Frame */}
+                {qrScanning ? (
+                  <div className="space-y-2">
+                    <div className="relative rounded-2xl overflow-hidden bg-slate-950 aspect-square max-h-[260px] mx-auto border border-violet-300">
+                      <video
+                        ref={qrVideoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover"
+                      />
+                      <canvas ref={qrCanvasRef} className="hidden" />
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div className="w-44 h-44 rounded-2xl border-2 border-violet-400 shadow-[0_0_0_9999px_rgba(15,23,42,0.4)]" />
+                      </div>
+                      <div className="absolute bottom-2 inset-x-2 text-center">
+                        <span className="inline-block px-2.5 py-1 rounded-lg bg-black/70 text-white text-[11px] font-medium">
+                          วาง QR Code ให้อยู่ในกรอบสีม่วง
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={stopQrScanner}
+                      className="w-full py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-xs rounded-xl border border-slate-200 cursor-pointer"
+                    >
+                      ปิดกล้องสแกน
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => void startQrCameraScanner()}
+                      className="min-h-[44px] py-2.5 px-3 bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Camera className="w-4 h-4 shrink-0" />
+                      <span>เปิดกล้องสแกน QR</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => qrFileInputRef.current?.click()}
+                      className="min-h-[44px] py-2.5 px-3 bg-white hover:bg-violet-100/60 text-violet-800 font-bold text-xs rounded-xl border border-violet-200 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Upload className="w-4 h-4 shrink-0" />
+                      <span>อัปโหลดรูปภาพ QR</span>
+                    </button>
+                    <input
+                      ref={qrFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleQrImageUpload}
+                      className="hidden"
+                    />
+                  </div>
+                )}
+
+                {qrScannerError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{qrScannerError}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Paste Link or Access Code */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleDecodedQrOrLink(linkInput);
+                }}
+                className="space-y-2.5 pt-1"
+              >
+                <label className="block text-xs font-semibold text-slate-700">
+                  หรือวางลิงก์เข้าสู่ระบบส่วนตัวที่ได้รับ (จาก LINE / แอดมิน)
+                </label>
+                <div className="relative">
+                  <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={linkInput}
+                    onChange={(e) => {
+                      setLinkInput(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                      if (qrScannerError) setQrScannerError(null);
+                    }}
+                    placeholder="วาง URL ที่มี ?t=... หรือรหัส st1...."
+                    className="w-full min-h-[44px] pl-10 pr-3 py-2 text-xs bg-slate-50 rounded-xl border border-slate-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isLoading || !linkInput.trim()}
+                  className="w-full min-h-[46px] py-3 px-4 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl transition active:scale-[0.98] disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>{isLoading ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วยลิงก์นี้'}</span>
+                </button>
+              </form>
+            </div>
           )}
 
           {/* ================= MODE 2: FACE ID RECOGNITION ================= */}
@@ -1304,9 +1669,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
           <div className="mt-4 p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-start gap-2.5 text-[11px] text-slate-600">
             <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
             <div className="leading-relaxed">
-              <p className="font-semibold text-slate-800">เข้าใช้งานได้ครบทุกสิทธิ์ในระบบ</p>
+              <p className="font-semibold text-slate-800">เข้าใช้งานได้ครบทุกสิทธิ์และทุกรูปแบบ</p>
               <p className="text-[10px] text-slate-500 mt-0.5">
-                ผู้ดูแลระบบ พนักงาน และอาสาสมัครทุกคนสามารถเข้าสู่ระบบด้วยรหัสผ่าน Face ID หรือสแกนลายนิ้วมือได้ทุกอุปกรณ์
+                ผู้ดูแลระบบ พนักงาน และอาสาสมัครทุกคนสามารถเข้าสู่ระบบด้วยลิงก์ส่วนตัว QR Code รหัสผ่าน Face ID หรือสแกนลายนิ้วมือได้ทุกอุปกรณ์
               </p>
             </div>
           </div>

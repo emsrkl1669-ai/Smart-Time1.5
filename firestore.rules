@@ -59,6 +59,7 @@ service cloud.firestore {
           'last_logout', 'startDate', 'membershipExpiryDate', 'documents',
           'faceTemplate', 'biometricCredentials', 'hasFaceId', 'faceEnrolledAt',
           'hasFingerprint', 'fingerprintCount', 'biometricDevices',
+          'qrTokenVersion', 'qrTokenUpdatedAt',
           'lastLoginAt', 'lastLoginIp', 'lastLoginDevice', 'createdAt', 'created_at', 'updatedAt', 'updated_at'
         ]) &&
         isValidId(data.id) &&
@@ -76,6 +77,8 @@ service cloud.firestore {
         (!('faceEnrolledAt' in data) || (data.faceEnrolledAt is string && data.faceEnrolledAt.size() <= 64)) &&
         (!('hasFingerprint' in data) || data.hasFingerprint is bool) &&
         (!('fingerprintCount' in data) || data.fingerprintCount is number) &&
+        (!('qrTokenVersion' in data) || (data.qrTokenVersion is number && data.qrTokenVersion >= 1 && data.qrTokenVersion <= 1000000)) &&
+        (!('qrTokenUpdatedAt' in data) || (data.qrTokenUpdatedAt is string && data.qrTokenUpdatedAt.size() <= 64)) &&
         (!('position' in data) || (data.position is string && data.position.size() <= 160)) &&
         (!('employeeCode' in data) || (data.employeeCode is string && data.employeeCode.size() <= 64)) &&
         (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32)) &&
@@ -114,7 +117,7 @@ service cloud.firestore {
           'type', 'timestamp', 'date', 'time', 'photo', 'latitude', 'longitude', 'accuracy',
           'locationName', 'address', 'workLocationId', 'workLocationName', 'isWithinGeofence',
           'distanceFromLocationMeters', 'deviceOs', 'deviceInfo', 'userAgent', 'ipAddress',
-          'qrVerificationCode', 'note', 'isOfflineRecord', 'lineNotificationStatus',
+          'qrVerificationCode', 'note', 'isOfflineRecord', 'syncedAt', 'lineNotificationStatus',
           'lineTargetDepartment', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -124,6 +127,7 @@ service cloud.firestore {
         data.timestamp is string && data.timestamp.size() <= 64 &&
         data.date is string && data.date.size() <= 16 &&
         data.time is string && data.time.size() <= 16 &&
+        (!('syncedAt' in data) || (data.syncedAt is string && data.syncedAt.size() <= 64)) &&
         (!('note' in data) || (data.note is string && data.note.size() <= 1000)) &&
         (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 200)) &&
         (!('address' in data) || (data.address is string && data.address.size() <= 400)) &&
@@ -216,6 +220,7 @@ service cloud.firestore {
             'password_changed', 'passwordUpdatedAt',
             'faceTemplate', 'biometricCredentials', 'hasFaceId', 'faceEnrolledAt',
             'hasFingerprint', 'fingerprintCount', 'biometricDevices',
+            'qrTokenVersion', 'qrTokenUpdatedAt',
             'updatedAt', 'updated_at'
           ])
         )

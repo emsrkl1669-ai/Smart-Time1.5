@@ -7,7 +7,9 @@ import {
   collection,
   query,
   where,
+  orderBy,
   limit,
+  startAfter,
   onSnapshot,
 } from 'firebase/firestore';
 import bcrypt from 'bcryptjs';
@@ -45,7 +47,7 @@ import {
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 2000;
 const DEFAULT_QUERY_LIMIT = 250;
-const ATTENDANCE_QUERY_LIMIT = 300;
+const ATTENDANCE_QUERY_LIMIT = 1000;
 const AUDIT_QUERY_LIMIT = 200;
 const BACKUP_QUERY_LIMIT = 60;
 
@@ -550,21 +552,45 @@ export async function getUsersFromFirestore(options = {}) {
         }
 
         // Manager read: department-scoped query using where() + limit()
-        const constraints = [];
         if (isManagerRole(normRole) && departmentId) {
-          constraints.push(where('departmentId', '==', departmentId));
-        } else {
-          constraints.push(where('status', 'in', ['active', 'inactive']));
+          const qSnap = await withFirestoreRetry(
+            () =>
+              withTimeout(
+                getDocs(
+                  query(
+                    collection(db, 'users'),
+                    where('departmentId', '==', departmentId),
+                    limit(Math.min(500, Math.max(1, limitCount)))
+                  )
+                ),
+                8000
+              ),
+            'โหลดรายชื่อบุคลากรในแผนก'
+          );
+          recordFirestoreRead(Math.max(1, qSnap.size));
+          const list = [];
+          qSnap.forEach((d) => list.push(stripSensitiveUserFields(d.data())));
+          return list;
         }
-        constraints.push(limit(Math.min(500, Math.max(1, limitCount))));
 
-        const qSnap = await withFirestoreRetry(
-          () => withTimeout(getDocs(query(collection(db, 'users'), ...constraints)), 8000),
-          'โหลดรายชื่อบุคลากร'
-        );
-        recordFirestoreRead(Math.max(1, qSnap.size));
+        // Admin read: paginate all users cleanly using where('id', '!=', '') + orderBy + limit + startAfter
+        const pageSize = Math.min(500, Math.max(1, limitCount > DEFAULT_QUERY_LIMIT ? limitCount : 500));
         const list = [];
-        qSnap.forEach((d) => list.push(stripSensitiveUserFields(d.data())));
+        let lastDoc = null;
+        for (let page = 0; page < 10; page++) {
+          const constraints = [where('id', '!=', ''), orderBy('id', 'asc')];
+          if (lastDoc) constraints.push(startAfter(lastDoc));
+          constraints.push(limit(pageSize));
+
+          const qSnap = await withFirestoreRetry(
+            () => withTimeout(getDocs(query(collection(db, 'users'), ...constraints)), 8000),
+            'โหลดรายชื่อผู้ใช้งานทั้งหมด'
+          );
+          recordFirestoreRead(Math.max(1, qSnap.size));
+          qSnap.forEach((d) => list.push(stripSensitiveUserFields(d.data())));
+          if (qSnap.size < pageSize || qSnap.docs.length === 0) break;
+          lastDoc = qSnap.docs[qSnap.docs.length - 1];
+        }
         return list;
       },
       {
@@ -658,71 +684,100 @@ export async function getLocationsFromFirestore(options = {}) {
  */
 export async function getAttendanceFromFirestore(params = {}) {
   if (isFirestoreFailoverActive()) return null;
-  const {
-    userId,
-    departmentId,
-    role,
-    actorRole,
-    actorUserId,
-    actorDepartmentId,
-    type,
-    startDate,
-    endDate,
-    forceRefresh = false,
-    limitCount = ATTENDANCE_QUERY_LIMIT,
-  } = params || {};
+    const {
+      userId,
+      departmentId,
+      role,
+      actorRole,
+      actorUserId,
+      actorDepartmentId,
+      type,
+      startDate,
+      endDate,
+      forceRefresh = false,
+      limitCount = ATTENDANCE_QUERY_LIMIT,
+      allPages = true,
+    } = params || {};
 
-  const normActorRole = normalizeRole(actorRole || 'ROLE_ADMIN');
-  const effectiveUserId = !isAdminRole(normActorRole) && !isManagerRole(normActorRole)
-    ? actorUserId || userId
-    : userId;
-  const effectiveDepartmentId = isManagerRole(normActorRole)
-    ? actorDepartmentId || departmentId
-    : departmentId;
+    const normActorRole = normalizeRole(actorRole || 'ROLE_ADMIN');
+    const effectiveUserId = !isAdminRole(normActorRole) && !isManagerRole(normActorRole)
+      ? actorUserId || userId
+      : userId;
+    const effectiveDepartmentId = isManagerRole(normActorRole)
+      ? actorDepartmentId || departmentId
+      : departmentId;
 
-  const cacheKey = `attendance:${normActorRole}:${effectiveUserId || 'all'}:${effectiveDepartmentId || 'all'}:${type || 'all'}:${startDate || ''}:${endDate || ''}:${limitCount}`;
+    const cacheKey = `attendance:${normActorRole}:${effectiveUserId || 'all'}:${effectiveDepartmentId || 'all'}:${type || 'all'}:${startDate || ''}:${endDate || ''}:${limitCount}:${allPages ? 'all' : '1'}`;
 
-  try {
-    const { data, fromCache } = await cacheService.getOrFetch(
-      cacheKey,
-      async () => {
-        setStatusMonitor('reading', 'ข้อมูลการลงเวลา');
-        const constraints = [];
+    try {
+      const { data, fromCache } = await cacheService.getOrFetch(
+        cacheKey,
+        async () => {
+          setStatusMonitor('reading', 'ข้อมูลการลงเวลา');
+          const pageSize = Math.min(1000, Math.max(1, limitCount));
+          const isGlobalUnscoped = !effectiveUserId && !effectiveDepartmentId && (!type || type === 'all');
+          let list = [];
 
-        if (effectiveUserId) {
-          constraints.push(where('userId', '==', effectiveUserId));
-        } else if (effectiveDepartmentId) {
-          constraints.push(where('departmentId', '==', effectiveDepartmentId));
-        } else if (type && type !== 'all') {
-          constraints.push(where('type', '==', type));
-        } else {
-          constraints.push(where('type', 'in', ['check_in', 'check_out']));
-        }
+          if (isGlobalUnscoped && allPages !== false) {
+            let lastDoc = null;
+            const maxPages = 10;
+            for (let page = 0; page < maxPages; page++) {
+              const constraints = [
+                where('timestamp', '!=', ''),
+                orderBy('timestamp', 'desc'),
+              ];
+              if (lastDoc) {
+                constraints.push(startAfter(lastDoc));
+              }
+              constraints.push(limit(pageSize));
 
-        constraints.push(limit(Math.min(500, Math.max(1, limitCount))));
+              const snap = await withFirestoreRetry(
+                () => withTimeout(getDocs(query(collection(db, 'attendance'), ...constraints)), 9000),
+                'โหลดประวัติลงเวลา'
+              );
+              recordFirestoreRead(Math.max(1, snap.size));
+              snap.forEach((d) => list.push(d.data()));
 
-        const snap = await withFirestoreRetry(
-          () => withTimeout(getDocs(query(collection(db, 'attendance'), ...constraints)), 9000),
-          'โหลดประวัติลงเวลา'
-        );
-        recordFirestoreRead(Math.max(1, snap.size));
+              if (snap.size < pageSize || snap.docs.length === 0) break;
+              lastDoc = snap.docs[snap.docs.length - 1];
+            }
+          } else {
+            const constraints = [];
 
-        let list = [];
-        snap.forEach((d) => list.push(d.data()));
+            if (effectiveUserId) {
+              constraints.push(where('userId', '==', effectiveUserId));
+            } else if (effectiveDepartmentId) {
+              constraints.push(where('departmentId', '==', effectiveDepartmentId));
+            } else if (type && type !== 'all') {
+              constraints.push(where('type', '==', type));
+            } else {
+              constraints.push(where('timestamp', '!=', ''));
+              constraints.push(orderBy('timestamp', 'desc'));
+            }
 
-        if (effectiveUserId) list = list.filter((r) => r.userId === effectiveUserId);
-        if (effectiveDepartmentId) list = list.filter((r) => r.departmentId === effectiveDepartmentId);
-        if (role && role !== 'all') {
-          const targetRole = normalizeRole(role);
-          list = list.filter((r) => normalizeRole(r.userRole) === targetRole);
-        }
-        if (type && type !== 'all') list = list.filter((r) => r.type === type);
-        if (startDate) list = list.filter((r) => r.date >= startDate);
-        if (endDate) list = list.filter((r) => r.date <= endDate);
+            constraints.push(limit(pageSize));
 
-        list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-        return list;
-      },
+            const snap = await withFirestoreRetry(
+              () => withTimeout(getDocs(query(collection(db, 'attendance'), ...constraints)), 9000),
+              'โหลดประวัติลงเวลา'
+            );
+            recordFirestoreRead(Math.max(1, snap.size));
+            snap.forEach((d) => list.push(d.data()));
+          }
+
+          if (effectiveUserId) list = list.filter((r) => r.userId === effectiveUserId);
+          if (effectiveDepartmentId) list = list.filter((r) => r.departmentId === effectiveDepartmentId);
+          if (role && role !== 'all') {
+            const targetRole = normalizeRole(role);
+            list = list.filter((r) => normalizeRole(r.userRole) === targetRole);
+          }
+          if (type && type !== 'all') list = list.filter((r) => r.type === type);
+          if (startDate) list = list.filter((r) => r.date >= startDate);
+          if (endDate) list = list.filter((r) => r.date <= endDate);
+
+          list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+          return list;
+        },
       {
         forceRefresh,
         onCacheHit: () => {

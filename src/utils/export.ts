@@ -73,7 +73,7 @@ export function triggerBrowserDownload(contentOrUrl: Blob | string, filename: st
 function getRecordQrVerifyValue(r: AttendanceRecord): string {
   const code = r.qrVerificationCode || `ST-${(r.date || '').replace(/-/g, '')}-${r.id.slice(-6).toUpperCase()}`;
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return origin ? `${origin}/api/attendance/verify/${code}` : code;
+  return origin ? `${origin}/?verify=${encodeURIComponent(code)}` : code;
 }
 
 export function exportToExcel(records: AttendanceRecord[], filename = 'attendance_report.xlsx') {

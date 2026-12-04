@@ -251,6 +251,8 @@ export interface User {
   hasFingerprint?: boolean;
   fingerprintCount?: number;
   biometricDevices?: BiometricDeviceSummary[];
+  qrTokenVersion?: number;
+  qrTokenUpdatedAt?: string;
   lastLoginAt?: string;
   lastLoginIp?: string;
   lastLoginDevice?: string;
@@ -403,6 +405,7 @@ export type AuditAction =
   | 'BACKUP_CREATE'
   | 'BACKUP_RESTORE'
   | 'SETTINGS_UPDATE'
+  | 'ACCESS_LINK_ROTATED'
   | 'ADMIN_ACTION';
 
 export interface AuditLogEntry {

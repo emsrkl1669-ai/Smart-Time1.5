@@ -6,6 +6,7 @@ import {
   WorkLocation,
   isAdminRole,
   isSuperAdminRole,
+  isManagerRole,
   isVolunteerRole,
   isEmployeeRole,
   normalizeRole,
@@ -43,7 +44,7 @@ import {
   Globe,
   QrCode,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, isOnline } from '../services/api';
 import { exportToExcel, exportToCSV, exportToPDF, triggerBrowserDownload } from '../utils/export';
 import { getThaiDateTime, getThaiDateOffsetStr } from '../utils/thaiTime';
 
@@ -52,6 +53,7 @@ interface AdminAttendanceTableProps {
   departments: Department[];
   users?: User[];
   workLocations?: WorkLocation[];
+  isAdmin?: boolean;
   onRefresh: () => void;
 }
 
@@ -60,13 +62,14 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
   departments,
   users = [],
   workLocations = [],
+  isAdmin = true,
   onRefresh,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterRole, setFilterRole] = useState('all');
   const [filterDept, setFilterDept] = useState('all');
   const [filterType, setFilterType] = useState('all');
-  const [dateFilterMode, setDateFilterMode] = useState<'today' | '7days' | '30days' | 'custom' | 'all'>('all');
+  const [dateFilterMode, setDateFilterMode] = useState<'all' | 'today' | '7days' | '30days' | 'custom'>('all');
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
 
@@ -209,7 +212,13 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
       (rec.note && rec.note.toLowerCase().includes(searchQuery.toLowerCase()));
 
     // Role & Dept & Type
-    const matchesRole = filterRole === 'all' || normalizeRole(rec.userRole) === filterRole;
+    const normalizedRecRole = normalizeRole(rec.userRole);
+    const matchesRole =
+      filterRole === 'all'
+        ? true
+        : filterRole === 'ALL_ADMINS'
+        ? isAdminRole(normalizedRecRole)
+        : normalizedRecRole === filterRole;
     const matchesDept = filterDept === 'all' || rec.departmentId === filterDept;
     const matchesType = filterType === 'all' || rec.type === filterType;
 
@@ -332,24 +341,94 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
   const handleInstantBackup = async () => {
     setIsBackingUp(true);
     try {
-      const res = await api.backupAttendanceSnapshot();
-      // Also download full JSON to browser cleanly across iOS & Android
-      const dateTag = getThaiDateTime().dateStr;
-      const blob = new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' });
-      triggerBrowserDownload(blob, `attendance-records-backup-${dateTag}.json`);
+      if (isOnline()) {
+        await api.syncOfflineData().catch(() => {});
+      }
+
+      const [freshRecordsRes, freshUsersRes, freshDeptsRes, freshLocsRes] = await Promise.allSettled([
+        api.getAttendance({ forceRefresh: true }),
+        api.getUsers(),
+        api.getDepartments(),
+        api.getLocations(),
+      ]);
+
+      const freshRecords = freshRecordsRes.status === 'fulfilled' ? freshRecordsRes.value : records;
+      const allRecords = Array.isArray(freshRecords) && freshRecords.length >= records.length ? freshRecords : records;
+      const allUsers = freshUsersRes.status === 'fulfilled' && Array.isArray(freshUsersRes.value) ? freshUsersRes.value : users;
+      const allDepts = freshDeptsRes.status === 'fulfilled' && Array.isArray(freshDeptsRes.value) ? freshDeptsRes.value : departments;
+      const allLocs = freshLocsRes.status === 'fulfilled' && Array.isArray(freshLocsRes.value) ? freshLocsRes.value : workLocations;
+
+      const curThaiDate = getThaiDateTime().dateStr;
+      const pastTotal = allRecords.filter((r) => r.date < curThaiDate).length;
+      const presentTotal = allRecords.filter((r) => r.date === curThaiDate).length;
+      const futureTotal = allRecords.filter((r) => r.date > curThaiDate).length;
+
+      const empTotal = allRecords.filter((r) => isEmployeeRole(r.userRole)).length;
+      const admTotal = allRecords.filter((r) => isAdminRole(r.userRole)).length;
+      const mgrTotal = allRecords.filter((r) => isManagerRole(r.userRole)).length;
+      const volTotal = allRecords.filter((r) => isVolunteerRole(r.userRole)).length;
+
+      let res: {
+        firebaseStored?: boolean;
+        totalRecords: number;
+        timelineCounts?: { past: number; present: number; future: number };
+      } = {
+        firebaseStored: false,
+        totalRecords: allRecords.length,
+        timelineCounts: { past: pastTotal, present: presentTotal, future: futureTotal },
+      };
+      if (isAdmin && isOnline()) {
+        res = await api.backupAttendanceSnapshot();
+      }
+
+      const safeUsers = allUsers.map(({ passwordHash: _ph, plainPassword: _pp, ...rest }: any) => rest);
+      const archivePayload = {
+        title: 'Smart Time Complete Permanent Archive (Past, Present & Future)',
+        archivedAt: new Date().toISOString(),
+        thaiDate: curThaiDate,
+        permanentRetention: true,
+        timelineSummary: res.timelineCounts || {
+          past: pastTotal,
+          present: presentTotal,
+          future: futureTotal,
+        },
+        roleSummary: {
+          totalRecords: allRecords.length,
+          employees: empTotal,
+          admins: admTotal,
+          managers: mgrTotal,
+          volunteers: volTotal,
+        },
+        counts: {
+          attendance: allRecords.length,
+          users: safeUsers.length,
+          departments: allDepts.length,
+          workLocations: allLocs.length,
+        },
+        records: allRecords,
+        users: safeUsers,
+        departments: allDepts,
+        locations: allLocs,
+      };
+      const blob = new Blob([JSON.stringify(archivePayload, null, 2)], { type: 'application/json' });
+      triggerBrowserDownload(blob, `smart-time-full-archive-${curThaiDate}.json`);
 
       const cloudNote = res.firebaseStored
-        ? ` และจัดเก็บลง Firebase (${res.projectId || 'smart-time-ca6f9'})`
+        ? ' ลงฐานข้อมูลกลางและ Cloud Firestore ถาวร'
+        : isAdmin
+        ? ' ลงฐานข้อมูลกลางถาวร'
         : '';
+      const tl = res.timelineCounts || { past: pastTotal, present: presentTotal, future: futureTotal };
       setFeedbackToast({
         type: 'success',
-        message: `สำรองข้อมูลสำเร็จ (${res.totalRecords} รายการ)${cloudNote} พร้อมดาวน์โหลดไฟล์ JSON เรียบร้อยแล้ว`,
+        message: `จัดเก็บข้อมูลทั้งหมด ${allRecords.length} รายการ (อดีต ${tl.past} • ปัจจุบัน ${tl.present} • อนาคต ${tl.future})${cloudNote} พร้อมดาวน์โหลดไฟล์สำเร็จ`,
       });
-      setTimeout(() => setFeedbackToast(null), 5000);
+      onRefresh();
+      setTimeout(() => setFeedbackToast(null), 5500);
     } catch (err: any) {
       setFeedbackToast({
         type: 'error',
-        message: err.message || 'สร้างจุดสำรองข้อมูลไม่สำเร็จ',
+        message: err?.message || 'จัดเก็บข้อมูลทั้งหมดไม่สำเร็จ',
       });
     } finally {
       setIsBackingUp(false);
@@ -432,12 +511,17 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
     }
   };
 
-  // KPI calculations
+  // KPI calculations across Past / Present / Future and Employees, Admins, Managers, Volunteers
   const totalCount = records.length;
+  const pastCount = records.filter((r) => r.date < todayStr).length;
+  const presentCount = records.filter((r) => r.date === todayStr).length;
+  const futureCount = records.filter((r) => r.date > todayStr).length;
   const checkInCount = records.filter((r) => r.type === 'check_in').length;
   const checkOutCount = records.filter((r) => r.type === 'check_out').length;
   const volCount = records.filter((r) => isVolunteerRole(r.userRole)).length;
   const staffCount = records.filter((r) => isEmployeeRole(r.userRole)).length;
+  const adminCount = records.filter((r) => isAdminRole(r.userRole)).length;
+  const managerCount = records.filter((r) => isManagerRole(r.userRole)).length;
   const inGeofenceCount = records.filter((r) => r.isWithinGeofence).length;
 
   return (
@@ -471,19 +555,19 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
         </div>
       )}
 
-      {/* 🛡️ Data Loss Prevention & Safety Ribbon */}
+      {/* 🛡️ Data Loss Prevention & Employee/Admin Permanent Archive Ribbon */}
       <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-emerald-50/90 via-sky-50/70 to-indigo-50/90 border border-emerald-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-2xs">
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white inline-flex items-center gap-1 shadow-2xs">
-              <ShieldCheck className="w-3.5 h-3.5" /> ระบบป้องกันข้อมูลสูญหาย 4 ชั้น (Active)
+              <ShieldCheck className="w-3.5 h-3.5" /> จัดเก็บถาวรครบทุกช่วงเวลา (อดีต • ปัจจุบัน • อนาคต)
             </span>
             <span className="text-xs font-bold text-slate-800">
-              บันทึกเวลาเข้า-ออกถาวร ปลอดภัย 100%
+              รวม {totalCount} รายการ (อดีต {pastCount} • ปัจจุบัน {presentCount} • อนาคต {futureCount}) • พนักงาน {staffCount} • แอดมิน {adminCount} • อาสาสมัคร {volCount}
             </span>
           </div>
           <p className="text-[11px] text-slate-600">
-            ระบบเซฟลงฐานข้อมูลกลางแบบ Atomic Safe Write + สำรองอัตโนมัติก่อนเขียนทับ + Permanent Archive Journal + คิวออฟไลน์ซิงค์เมื่อต่อเน็ต
+            จัดเก็บข้อมูลการลงเวลาและข้อมูลระบบทั้งหมดทั้งในอดีต ปัจจุบัน และอนาคต ลงฐานข้อมูลกลางและ Cloud Firestore ถาวรไม่มีวันหมดอายุ
           </p>
         </div>
 
@@ -503,11 +587,11 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
             type="button"
             onClick={handleInstantBackup}
             disabled={isBackingUp}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white hover:bg-slate-50 text-indigo-700 border border-indigo-200 shadow-2xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            title="สำรองข้อมูลเก็บไว้ที่ Firebase Cloud Firestore และดาวน์โหลดไฟล์ JSON"
+            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            title="ซิงค์และจัดเก็บข้อมูลทั้งหมดทั้งในอดีต ปัจจุบัน และอนาคต ลง Cloud Firestore พร้อมดาวน์โหลด JSON"
           >
-            <Download className="w-3.5 h-3.5 text-indigo-600" />
-            {isBackingUp ? 'กำลังสำรองลง Firebase...' : 'สำรองข้อมูล (JSON)'}
+            <Database className="w-3.5 h-3.5" />
+            {isBackingUp ? 'กำลังจัดเก็บข้อมูล...' : 'จัดเก็บทั้งหมด (อดีต•ปัจจุบัน•อนาคต)'}
           </button>
 
           <button
@@ -568,7 +652,7 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
         <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
           <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">บันทึกทั้งหมด</div>
           <div className="text-lg font-black text-slate-900 mt-0.5">{totalCount} <span className="text-xs font-normal text-slate-500">ครั้ง</span></div>
-          <div className="text-[10px] text-slate-400 mt-0.5">ในฐานข้อมูลกลาง</div>
+          <div className="text-[10px] text-slate-400 mt-0.5">พนักงาน + แอดมิน + อาสาฯ</div>
         </div>
 
         <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200">
@@ -584,11 +668,11 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
         </div>
 
         <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200">
-          <div className="text-[10px] font-semibold text-indigo-700 uppercase tracking-wider">สัดส่วนบุคลากร</div>
-          <div className="text-sm font-bold text-indigo-900 mt-0.5">
-            💼 {staffCount} <span className="text-slate-400">/</span> 🤝 {volCount}
+          <div className="text-[10px] font-semibold text-indigo-700 uppercase tracking-wider">แยกตามบทบาท</div>
+          <div className="text-sm font-bold text-indigo-900 mt-0.5 tabular-nums">
+            💼 {staffCount} <span className="text-slate-400">/</span> 👑 {adminCount} <span className="text-slate-400">/</span> 🤝 {volCount}
           </div>
-          <div className="text-[10px] text-indigo-600 mt-0.5">เจ้าหน้าที่ / อาสาสมัคร</div>
+          <div className="text-[10px] text-indigo-600 mt-0.5">พนักงาน / แอดมิน / อาสาสมัคร</div>
         </div>
 
         <div className="p-3 rounded-xl bg-sky-50/60 border border-sky-200 col-span-2 sm:col-span-1">
@@ -604,9 +688,9 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
           <h3 className="text-base sm:text-lg font-bold text-slate-900">
             รายการลงเวลาทั้งหมด ({filteredRecords.length} / {records.length} รายการ)
           </h3>
-          <p className="text-xs text-slate-500">ตรวจสอบเวลาเข้า-ออก พิกัด GPS รูปถ่าย และสถานะการแจ้งเตือน LINE</p>
+          <p className="text-xs text-slate-500">ตรวจสอบเวลาเข้า-ออก พิกัด GPS รูปถ่าย และจัดเก็บข้อมูลถาวรของพนักงานและแอดมินทุกคน</p>
 
-          {/* Quick Role Filter Pills (All / Staff / Volunteers) */}
+          {/* Quick Role Filter Pills (All / Staff / Admins / Volunteers) */}
           <div className="flex items-center gap-1.5 pt-1 flex-wrap">
             <span className="text-[11px] text-slate-500 font-semibold mr-1">กลุ่มบุคลากร:</span>
             <button
@@ -630,9 +714,35 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
                   : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200/60'
               }`}
             >
-              <span>💼 พนักงาน (Staff)</span>
+              <span>💼 พนักงาน</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${filterRole === 'ROLE_EMPLOYEE' ? 'bg-indigo-700 text-white' : 'bg-indigo-100 text-indigo-800'}`}>{staffCount}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setFilterRole('ALL_ADMINS')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                filterRole === 'ALL_ADMINS'
+                  ? 'bg-purple-600 text-white shadow-2xs'
+                  : 'bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200/60'
+              }`}
+            >
+              <span>👑 แอดมิน</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${filterRole === 'ALL_ADMINS' ? 'bg-purple-700 text-white' : 'bg-purple-100 text-purple-800'}`}>{adminCount}</span>
+            </button>
+            {managerCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setFilterRole('ROLE_MANAGER')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                  filterRole === 'ROLE_MANAGER'
+                    ? 'bg-sky-600 text-white shadow-2xs'
+                    : 'bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200/60'
+                }`}
+              >
+                <span>🧭 ผู้จัดการ</span>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${filterRole === 'ROLE_MANAGER' ? 'bg-sky-700 text-white' : 'bg-sky-100 text-sky-800'}`}>{managerCount}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setFilterRole('ROLE_VOLUNTEER')}
@@ -642,7 +752,7 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
                   : 'bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200/60'
               }`}
             >
-              <span>🤝 อาสาสมัคร (Volunteers)</span>
+              <span>🤝 อาสาสมัคร</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${filterRole === 'ROLE_VOLUNTEER' ? 'bg-amber-700 text-white' : 'bg-amber-100 text-amber-800'}`}>{volCount}</span>
             </button>
           </div>
@@ -657,7 +767,7 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
               dateFilterMode === 'all' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            ทั้งหมด
+            ทั้งหมด ({totalCount})
           </button>
           <button
             type="button"
@@ -666,7 +776,7 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
               dateFilterMode === 'today' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            วันนี้
+            วันนี้ ({presentCount})
           </button>
           <button
             type="button"
@@ -741,11 +851,13 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
           onChange={(e) => setFilterRole(e.target.value)}
           className="px-3 py-2 text-xs bg-slate-50 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-700"
         >
-          <option value="all">ทุกสิทธิ์ (พนักงาน/อาสาสมัคร/Admin)</option>
+          <option value="all">ทุกสิทธิ์ (พนักงาน / แอดมิน / อาสาสมัคร)</option>
           <option value="ROLE_EMPLOYEE">💼 พนักงาน</option>
-          <option value="ROLE_VOLUNTEER">🤝 อาสาสมัคร</option>
+          <option value="ALL_ADMINS">👑 แอดมินทั้งหมด (Admin + Super Admin)</option>
           <option value="ROLE_ADMIN">👑 ผู้ดูแลระบบ (Admin)</option>
           <option value="ROLE_SUPER_ADMIN">🛡️ Super Admin</option>
+          <option value="ROLE_MANAGER">🧭 ผู้จัดการแผนก (Manager)</option>
+          <option value="ROLE_VOLUNTEER">🤝 อาสาสมัคร</option>
         </select>
 
         <select
@@ -894,6 +1006,11 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
                     <td className="py-2.5 px-3">
                       <div className="font-medium text-slate-800">{r.date}</div>
                       <div className="text-[11px] text-slate-500 font-mono">{r.time} น.</div>
+                      {r.date > todayStr && (
+                        <span className="text-[9px] bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 mt-0.5 font-semibold">
+                          ⏩ ล่วงหน้า
+                        </span>
+                      )}
                       {r.isOfflineRecord && (
                         <span className="text-[9px] bg-amber-100 text-amber-800 px-1 rounded flex items-center gap-0.5 mt-0.5 w-max">
                           <WifiOff className="w-2.5 h-2.5" /> ออฟไลน์
@@ -1294,8 +1411,11 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
 
               {/* Date & Time with "Right Now" button */}
               <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-700">วันและเวลาที่ลงบันทึก</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-700 block">วันและเวลาที่ลงบันทึก</span>
+                    <span className="text-[10px] text-slate-500">รองรับบันทึกย้อนหลัง (อดีต) ปัจจุบัน และล่วงหน้า (อนาคต)</span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {

@@ -10,6 +10,8 @@ import {
   AttendanceRecord,
   SystemSettings,
   WorkLocation,
+  Role,
+  getRoleLabelThai,
   isAdminRole,
   isManagerRole,
   isManagerOrAdminRole,
@@ -22,16 +24,10 @@ import {
   subscribeToLocalMutations,
   testFirestoreConnection,
   subscribeToFirestoreRealtimeSync,
-  subscribeStatusMonitor,
-  subscribeTelemetry,
-  getStatusSnapshot,
-  getTelemetrySnapshot,
-  type StatusMonitorSnapshot,
-  type TelemetrySnapshot,
 } from './services/api';
 import { useAuth } from './context/AuthContext';
 import { LoginModal } from './components/LoginModal';
-import { Navbar, DeviceMode } from './components/Navbar';
+import { Navbar } from './components/Navbar';
 import { CheckInCard } from './components/CheckInCard';
 import { UserAttendanceHistory } from './components/UserAttendanceHistory';
 import { AdminOverview } from './components/AdminOverview';
@@ -47,7 +43,6 @@ import { UserProfilePanel } from './components/UserProfilePanel';
 import { MobileInstallPrompt } from './components/MobileInstallPrompt';
 import { ShareAppModal } from './components/ShareAppModal';
 import { DatabaseShieldModal } from './components/DatabaseShieldModal';
-import { getThaiDateTime } from './utils/thaiTime';
 import {
   LayoutDashboard,
   Clock,
@@ -56,13 +51,8 @@ import {
   Users,
   FileSpreadsheet,
   Bell,
-  Smartphone,
   WifiOff,
   CheckCircle2,
-  Apple,
-  Wifi,
-  Battery,
-  Signal,
   Compass,
   ShieldCheck,
   UserCheck,
@@ -71,8 +61,29 @@ import {
   KeyRound,
   Lock,
   AlertCircle,
-  RefreshCw,
+  QrCode,
+  X,
 } from 'lucide-react';
+
+interface VerifiedAttendanceModalState {
+  code: string;
+  loading: boolean;
+  valid: boolean;
+  error?: string;
+  record?: {
+    id: string;
+    qrVerificationCode?: string;
+    userName: string;
+    userRole: Role;
+    departmentName: string;
+    type: 'check_in' | 'check_out';
+    date: string;
+    time: string;
+    locationName: string;
+    address?: string;
+    isWithinGeofence?: boolean;
+  };
+}
 
 export default function App() {
   const { user: currentUser, isInitializing, logout, updateUser } = useAuth();
@@ -81,26 +92,23 @@ export default function App() {
   const [locations, setLocations] = useState<WorkLocation[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
-  const [statusMonitor, setStatusMonitor] = useState<StatusMonitorSnapshot>(() => getStatusSnapshot());
-  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() => getTelemetrySnapshot());
 
   // UI state
   const [adminTab, setAdminTab] = useState<
     'overview' | 'checkin' | 'attendance' | 'personnel' | 'locations' | 'map' | 'users' | 'reports' | 'line' | 'audit' | 'profile'
   >('overview');
   const [userSubTab, setUserSubTab] = useState<'checkin' | 'profile'>('checkin');
-  const [deviceMode, setDeviceMode] = useState<DeviceMode>('desktop');
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isDbShieldModalOpen, setIsDbShieldModalOpen] = useState(false);
   const [shareTargetUser, setShareTargetUser] = useState<User | null>(null);
   const [shareInitialTab, setShareInitialTab] = useState<'share' | 'credentials'>('share');
+  const [verifyModalState, setVerifyModalState] = useState<VerifiedAttendanceModalState | null>(null);
   const [networkOnline, setNetworkOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [syncToast, setSyncToast] = useState<string | null>(null);
-  const [currentTime, setCurrentTime] = useState<Date>(new Date());
   const [initialPasswordInput, setInitialPasswordInput] = useState('');
   const [initialPasswordConfirm, setInitialPasswordConfirm] = useState('');
   const [initialPasswordError, setInitialPasswordError] = useState<string | null>(null);
@@ -122,14 +130,36 @@ export default function App() {
   const currentUserRef = useRef<User | null>(null);
   currentUserRef.current = currentUser;
 
-  useEffect(() => {
-    const unsubStatus = subscribeStatusMonitor(setStatusMonitor);
-    const unsubTel = subscribeTelemetry(setTelemetry);
-    return () => {
-      unsubStatus();
-      unsubTel();
-    };
+  const handleOpenVerifyCode = useCallback(async (rawCode: string) => {
+    const cleanCode = String(rawCode || '').trim().toUpperCase();
+    if (!cleanCode) return;
+    setVerifyModalState({
+      code: cleanCode,
+      loading: true,
+      valid: false,
+    });
+    const res = await api.verifyAttendanceCode(cleanCode);
+    setVerifyModalState({
+      code: cleanCode,
+      loading: false,
+      valid: Boolean(res.valid),
+      error: res.error,
+      record: res.record,
+    });
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const verifyParam = params.get('verify');
+    if (verifyParam) {
+      params.delete('verify');
+      const nextQuery = params.toString();
+      const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      void handleOpenVerifyCode(verifyParam);
+    }
+  }, [handleOpenVerifyCode]);
 
   const loadAllData = useCallback(async (forceRefresh: boolean = false) => {
     const activeUser = currentUserRef.current;
@@ -182,6 +212,26 @@ export default function App() {
     }
   }, [logout, updateUser]);
 
+  const handleAttendanceRecorded = useCallback(
+    (newRecord?: AttendanceRecord) => {
+      if (newRecord) {
+        setAttendance((prev) => {
+          const exists = prev.some(
+            (r) =>
+              r.id === newRecord.id ||
+              (Boolean(newRecord.clientRecordId) && r.clientRecordId === newRecord.clientRecordId)
+          );
+          if (exists) {
+            return prev.map((r) => (r.id === newRecord.id ? newRecord : r));
+          }
+          return [newRecord, ...prev];
+        });
+      }
+      void loadAllData(true);
+    },
+    [loadAllData]
+  );
+
   const handleSyncOffline = useCallback(async () => {
     const queue = await getOfflineQueue();
     if (queue.length === 0 || !currentUserRef.current) return;
@@ -201,12 +251,8 @@ export default function App() {
     }
   }, [loadAllData]);
 
-  // Live clock & online/offline listeners (global)
+  // Online/offline listeners & server time sync
   useEffect(() => {
-    const clockTimer = setInterval(() => {
-      setCurrentTime(new Date());
-    }, 1000);
-
     api.syncServerTime().catch(() => {});
 
     const handleOnline = () => {
@@ -225,7 +271,6 @@ export default function App() {
     window.addEventListener('offline', handleOffline);
 
     return () => {
-      clearInterval(clockTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -376,8 +421,113 @@ export default function App() {
     );
   }
 
+  const verifyModal = verifyModalState ? (
+    <div className="fixed inset-0 z-[80] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div
+              className={`p-2.5 rounded-2xl ${
+                verifyModalState.loading
+                  ? 'bg-indigo-100 text-indigo-700'
+                  : verifyModalState.valid
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : 'bg-rose-100 text-rose-700'
+              }`}
+            >
+              <QrCode className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">ตรวจสอบใบยืนยันการลงเวลา</h3>
+              <p className="text-xs font-mono text-slate-500">{verifyModalState.code}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVerifyModalState(null)}
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {verifyModalState.loading ? (
+          <div className="py-6 text-center text-xs text-slate-600">กำลังตรวจสอบข้อมูลการลงเวลาในระบบ...</div>
+        ) : verifyModalState.valid && verifyModalState.record ? (
+          <div className="space-y-3">
+            <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-center gap-2 font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>ยืนยันข้อมูลถูกต้องตรงตามฐานข้อมูลกลาง</span>
+            </div>
+
+            <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 text-xs space-y-2">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">ชื่อ-นามสกุล:</span>
+                <span className="font-bold text-slate-900 text-right">{verifyModalState.record.userName}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">บทบาท / ฝ่าย:</span>
+                <span className="font-semibold text-slate-800 text-right">
+                  {getRoleLabelThai(verifyModalState.record.userRole)} • {verifyModalState.record.departmentName}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">ประเภทการลงเวลา:</span>
+                <span
+                  className={`font-bold ${
+                    verifyModalState.record.type === 'check_in' ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {verifyModalState.record.type === 'check_in' ? 'ลงเวลาเข้างาน' : 'ลงเวลาออกงาน'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">วันเวลาที่บันทึก:</span>
+                <span className="font-mono font-bold text-slate-900">
+                  {verifyModalState.record.date} {verifyModalState.record.time} น.
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 shrink-0">สถานที่:</span>
+                <span className="font-medium text-slate-800 text-right">{verifyModalState.record.locationName}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">ตรวจสอบพิกัด GPS:</span>
+                <span
+                  className={`font-semibold ${
+                    verifyModalState.record.isWithinGeofence !== false ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {verifyModalState.record.isWithinGeofence !== false ? 'อยู่ในพื้นที่ปฏิบัติงาน' : 'นอกพื้นที่ / ไม่มี GPS'}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+            <span>{verifyModalState.error || 'ไม่พบข้อมูลรหัสยืนยันนี้ในระบบ'}</span>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setVerifyModalState(null)}
+          className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
+        >
+          ปิดหน้าต่าง
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   if (!currentUser) {
-    return <LoginModal onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <>
+        <LoginModal onLoginSuccess={handleLoginSuccess} onVerifyCodeScanned={handleOpenVerifyCode} />
+        {verifyModal}
+      </>
+    );
   }
 
   const isAdmin = isAdminRole(currentUser.role);
@@ -415,51 +565,8 @@ export default function App() {
     }
   };
 
-  // Thai Real-Time calculation for mockup status bars
-  const thaiTime = getThaiDateTime(currentTime);
-  const thaiShortTime = thaiTime.timeStr.substring(0, 5);
-
   const mainContent = (
     <div className="space-y-4 sm:space-y-5 w-full min-w-0 flex-1 flex flex-col">
-      {/* Live Connection & Failover Status Monitor Strip (shown when active transition or fallback/error) */}
-      {(statusMonitor.state === 'connecting' ||
-        statusMonitor.state === 'reading' ||
-        statusMonitor.state === 'retrying' ||
-        statusMonitor.state === 'api_fallback' ||
-        statusMonitor.state === 'error') && (
-        <div
-          className={`px-3.5 sm:px-4 py-2 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs font-semibold ${
-            statusMonitor.state === 'error'
-              ? 'bg-rose-50 text-rose-800 border-rose-200'
-              : statusMonitor.state === 'retrying'
-              ? 'bg-amber-50 text-amber-800 border-amber-200'
-              : statusMonitor.state === 'api_fallback'
-              ? 'bg-sky-50 text-sky-800 border-sky-200'
-              : 'bg-indigo-50 text-indigo-800 border-indigo-200'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <RefreshCw
-              className={`w-3.5 h-3.5 shrink-0 ${
-                statusMonitor.state === 'connecting' ||
-                statusMonitor.state === 'reading' ||
-                statusMonitor.state === 'retrying'
-                  ? 'animate-spin'
-                  : ''
-              }`}
-            />
-            <span>{statusMonitor.label}</span>
-            {statusMonitor.detail && (
-              <span className="font-normal opacity-80 truncate hidden sm:inline">• {statusMonitor.detail}</span>
-            )}
-          </div>
-          {statusMonitor.retryAttempt > 0 && (
-            <span className="font-mono text-[11px] shrink-0">
-              ครั้งที่ {statusMonitor.retryAttempt}/{statusMonitor.maxRetries}
-            </span>
-          )}
-        </div>
-      )}
 
       {/* Offline Alert & Pending Queue Toast */}
       {(!networkOnline || offlineQueueCount > 0) && (
@@ -661,12 +768,6 @@ export default function App() {
               settings={settings}
               isManager={isManager}
               departmentName={currentUser.departmentName}
-              telemetry={telemetry}
-              statusMonitor={statusMonitor}
-              onRefreshTelemetry={() => void loadAllData(true)}
-              onTestFirestore={async () => {
-                await testFirestoreConnection({ forceProbe: true });
-              }}
               onNavigateTab={(tab) => setAdminTab(tab)}
             />
           )}
@@ -677,7 +778,8 @@ export default function App() {
                 currentUser={currentUser}
                 workLocations={locations}
                 enforceGeofence={Boolean(settings?.enforceLocationGeofence)}
-                onAttendanceSuccess={() => void loadAllData(true)}
+                requirePhoto={settings?.requirePhotoOnCheckIn !== false}
+                onAttendanceSuccess={handleAttendanceRecorded}
               />
               <UserAttendanceHistory records={userAttendanceRecords} />
             </div>
@@ -689,6 +791,7 @@ export default function App() {
               departments={departments}
               users={users}
               workLocations={locations}
+              isAdmin={isAdmin}
               onRefresh={() => void loadAllData(true)}
             />
           )}
@@ -806,7 +909,8 @@ export default function App() {
                 currentUser={currentUser}
                 workLocations={locations}
                 enforceGeofence={Boolean(settings?.enforceLocationGeofence)}
-                onAttendanceSuccess={() => void loadAllData(true)}
+                requirePhoto={settings?.requirePhotoOnCheckIn !== false}
+                onAttendanceSuccess={handleAttendanceRecorded}
               />
               <UserAttendanceHistory records={userAttendanceRecords} />
             </div>
@@ -829,8 +933,6 @@ export default function App() {
       <Navbar
         currentUser={currentUser}
         onLogout={handleLogout}
-        deviceMode={deviceMode}
-        onSetDeviceMode={setDeviceMode}
         onOpenInstallModal={() => setIsInstallModalOpen(true)}
         isOnline={networkOnline}
         offlineQueueCount={offlineQueueCount}
@@ -838,7 +940,6 @@ export default function App() {
         isSyncing={isSyncing}
         onRefreshAll={handleManualRefresh}
         isRefreshing={isRefreshing}
-        statusMonitor={statusMonitor}
         onOpenShareModal={() => {
           setShareTargetUser(currentUser);
           setShareInitialTab('share');
@@ -848,71 +949,10 @@ export default function App() {
       />
 
       <main className="flex-1 w-full px-2 py-2.5 sm:px-4 sm:py-4 lg:px-6 lg:py-5 flex flex-col items-center min-w-0 pb-safe">
-        {deviceMode === 'ios' ? (
-          /* ================= iOS (iPhone) SIMULATION FRAME ================= */
-          <div className="w-full max-w-[min(420px,100%)] bg-slate-950 p-3 sm:p-3.5 rounded-[44px] sm:rounded-[52px] shadow-2xl border-[5px] border-slate-700/80 relative my-auto ring-1 ring-white/10">
-            {/* iOS Dynamic Island & Status Bar */}
-            <div className="px-4 sm:px-5 pt-1.5 pb-2 flex items-center justify-between text-white text-[12px] font-semibold">
-              <span>{thaiShortTime}</span>
-              {/* Dynamic Island */}
-              <div className="w-24 h-5 bg-black rounded-full mx-auto flex items-center justify-center gap-1.5 px-2">
-                <div className="w-2 h-2 rounded-full bg-slate-800 border border-slate-700" />
-                <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              </div>
-              <div className="flex items-center gap-1.5 text-slate-300">
-                <Signal className="w-3.5 h-3.5" />
-                <Wifi className="w-3.5 h-3.5" />
-                <Battery className="w-4 h-4 text-emerald-400" />
-              </div>
-            </div>
-
-            {/* Inner iOS Screen */}
-            <div className="bg-slate-50 rounded-[36px] sm:rounded-[40px] overflow-y-auto overflow-x-hidden h-[min(calc(100dvh-185px),760px)] min-h-[360px] p-2.5 sm:p-3 text-slate-800 shadow-inner">
-              <div className="text-center py-1 mb-2 bg-slate-900 text-white rounded-xl text-[10px] font-medium flex items-center justify-center gap-1.5">
-                <Apple className="w-3 h-3 text-white shrink-0" />
-                <span className="truncate">มุมมอง Apple iPhone (iOS) • เวลาไทย {thaiShortTime} น.</span>
-              </div>
-              {mainContent}
-            </div>
-
-            {/* iOS Home Indicator Bar */}
-            <div className="pt-2 pb-0.5">
-              <div className="w-32 h-1 bg-white/70 rounded-full mx-auto" />
-            </div>
-          </div>
-        ) : deviceMode === 'android' ? (
-          /* ================= ANDROID SIMULATION FRAME ================= */
-          <div className="w-full max-w-[min(420px,100%)] bg-slate-900 p-3 sm:p-3.5 rounded-[36px] sm:rounded-[40px] shadow-2xl border-[5px] border-slate-700 relative my-auto ring-1 ring-emerald-500/20">
-            {/* Android Status Bar & Punch-hole Camera */}
-            <div className="px-4 pt-1 pb-2 flex items-center justify-between text-white text-[11px] font-mono">
-              <span className="font-sans font-bold">{thaiShortTime}</span>
-              <div className="w-3.5 h-3.5 rounded-full bg-black border border-slate-700 mx-auto" />
-              <div className="flex items-center gap-1.5 text-slate-300">
-                <Signal className="w-3.5 h-3.5" />
-                <Wifi className="w-3.5 h-3.5" />
-                <span>100%</span>
-              </div>
-            </div>
-
-            {/* Inner Android Screen */}
-            <div className="bg-slate-50 rounded-[28px] sm:rounded-[32px] overflow-y-auto overflow-x-hidden h-[min(calc(100dvh-185px),760px)] min-h-[360px] p-2.5 sm:p-3 text-slate-800 shadow-inner">
-              <div className="text-center py-1 mb-2 bg-emerald-950 text-emerald-300 rounded-xl text-[10px] font-medium flex items-center justify-center gap-1.5">
-                <Smartphone className="w-3 h-3 text-emerald-400 shrink-0" />
-                <span className="truncate">มุมมอง Google Android • เวลาไทย {thaiShortTime} น.</span>
-              </div>
-              {mainContent}
-            </div>
-
-            {/* Android 3-Button or Gesture Nav */}
-            <div className="pt-2 flex justify-center">
-              <div className="w-20 h-1 bg-white/60 rounded-full" />
-            </div>
-          </div>
-        ) : (
-          /* ================= FULL SCREEN FLUID VIEW ================= */
-          <div className="w-full min-w-0 flex-1 flex flex-col">{mainContent}</div>
-        )}
+        <div className="w-full min-w-0 flex-1 flex flex-col">{mainContent}</div>
       </main>
+
+      {verifyModal}
 
       {/* PWA Mobile Install Instructions Modal */}
       {isInstallModalOpen && (

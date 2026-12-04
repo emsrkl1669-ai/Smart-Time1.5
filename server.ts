@@ -46,11 +46,15 @@ import {
   collection,
   query,
   where,
+  orderBy,
   limit,
+  startAfter,
   deleteDoc,
   setLogLevel,
   terminate,
   Firestore,
+  QueryDocumentSnapshot,
+  DocumentData,
 } from 'firebase/firestore';
 
 let firestoreDb: Firestore | null = null;
@@ -393,6 +397,107 @@ function signRefreshToken(user: User): string {
   return jwt.sign(payload, JWT_REFRESH_SECRET, {
     expiresIn: REFRESH_TOKEN_EXPIRES_IN as jwt.SignOptions['expiresIn'],
   });
+}
+
+function createPersonalAccessToken(user: User): string {
+  const payloadObj = {
+    s: user.id,
+    v: Number(user.qrTokenVersion || 1),
+    i: Math.floor(Date.now() / 1000),
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', JWT_ACCESS_SECRET)
+    .update(`qr_access_v1:${payloadB64}`)
+    .digest('base64url')
+    .slice(0, 32);
+  return `st1.${payloadB64}.${sig}`;
+}
+
+function extractPersonalAccessToken(rawInput: unknown): string {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('://') || trimmed.includes('?')) {
+    try {
+      const normalizedUrl = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? trimmed
+        : `https://example.local/${trimmed.replace(/^\/+/, '')}`;
+      const parsed = new URL(normalizedUrl);
+      const tParam = parsed.searchParams.get('t') || parsed.searchParams.get('token');
+      if (tParam) return tParam.trim();
+    } catch {}
+  }
+  return trimmed;
+}
+
+function verifyPersonalAccessToken(rawToken: string): {
+  valid: boolean;
+  userId?: string;
+  version?: number;
+  error?: string;
+} {
+  const token = extractPersonalAccessToken(rawToken);
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== 'st1' || !parts[1] || !parts[2]) {
+    return { valid: false, error: 'รูปแบบลิงก์หรือ QR Code ไม่ถูกต้อง' };
+  }
+  const [, payloadB64, providedSig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', JWT_ACCESS_SECRET)
+    .update(`qr_access_v1:${payloadB64}`)
+    .digest('base64url')
+    .slice(0, 32);
+  const providedBuf = Buffer.from(providedSig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    return { valid: false, error: 'ลายเซ็นลิงก์หรือ QR Code ไม่ถูกต้อง' };
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.s !== 'string' || !parsed.s) {
+      return { valid: false, error: 'ข้อมูลผู้ใช้ในลิงก์ไม่ถูกต้อง' };
+    }
+    return {
+      valid: true,
+      userId: parsed.s,
+      version: Number(parsed.v || 1),
+    };
+  } catch {
+    return { valid: false, error: 'ไม่สามารถถอดรหัสลิงก์เข้าสู่ระบบได้' };
+  }
+}
+
+function resolveRequestOrigin(req: Request): string {
+  const originHeader = String(req.headers.origin || '').trim();
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (originHeader && isTrustedOrigin(originHeader, reqHost)) {
+    return originHeader.replace(/\/+$/, '');
+  }
+  const protoHeader = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const proto = protoHeader || (req.secure ? 'https' : 'http');
+  if (reqHost) {
+    return `${proto}://${reqHost}`.replace(/\/+$/, '');
+  }
+  return '';
+}
+
+function buildPersonalAccessPayload(req: Request, user: User) {
+  const token = createPersonalAccessToken(user);
+  const origin = resolveRequestOrigin(req);
+  const url = origin ? `${origin}/?t=${encodeURIComponent(token)}` : `/?t=${encodeURIComponent(token)}`;
+  return {
+    url,
+    token,
+    userId: user.id,
+    username: user.username,
+    fullName: user.fullName,
+    role: normalizeRole(user.role, user.position),
+    departmentName: user.departmentName,
+    employeeCode: user.employeeCode,
+    position: user.position,
+    qrTokenVersion: Number(user.qrTokenVersion || 1),
+    updatedAt: user.qrTokenUpdatedAt || '',
+  };
 }
 
 const REFRESH_COOKIE_NAME = 'st_refresh';
@@ -1521,16 +1626,28 @@ async function saveBackupSnapshotToFirestore(snapshotId: string, payload: any): 
 async function loadFromFirestore(): Promise<Partial<DatabaseData> | null> {
   if (!firestoreDb || isFirestoreQuotaActive() || serverFirestoreStats.permissionDenied) return null;
   try {
-    const usersSnap = await getDocs(
-      query(collection(firestoreDb, 'users'), where('status', 'in', ['active', 'inactive']), limit(500))
-    );
-    serverFirestoreStats.reads += Math.max(1, usersSnap.size);
-    if (usersSnap.empty) {
+    const users: User[] = [];
+    let lastUserDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    const USER_PAGE_SIZE = 500;
+    const MAX_USER_PAGES = 10;
+    for (let page = 0; page < MAX_USER_PAGES; page++) {
+      const uConstraints: any[] = [
+        where('id', '!=', ''),
+        orderBy('id', 'asc'),
+        limit(USER_PAGE_SIZE),
+      ];
+      if (lastUserDoc) {
+        uConstraints.push(startAfter(lastUserDoc));
+      }
+      const usersSnap = await getDocs(query(collection(firestoreDb, 'users'), ...uConstraints));
+      serverFirestoreStats.reads += Math.max(1, usersSnap.size);
+      usersSnap.forEach((d) => users.push(d.data() as User));
+      if (usersSnap.size < USER_PAGE_SIZE || usersSnap.empty) break;
+      lastUserDoc = usersSnap.docs[usersSnap.docs.length - 1];
+    }
+    if (users.length === 0) {
       return null;
     }
-
-    const users: User[] = [];
-    usersSnap.forEach((d) => users.push(d.data() as User));
 
     const deptsSnap = await getDocs(
       query(collection(firestoreDb, 'departments'), where('id', '!=', ''), limit(100))
@@ -1546,12 +1663,25 @@ async function loadFromFirestore(): Promise<Partial<DatabaseData> | null> {
     const locations: WorkLocation[] = [];
     locsSnap.forEach((d) => locations.push(d.data() as WorkLocation));
 
-    const attSnap = await getDocs(
-      query(collection(firestoreDb, 'attendance'), where('date', '!=', ''), limit(500))
-    );
-    serverFirestoreStats.reads += Math.max(1, attSnap.size);
     const attendance: AttendanceRecord[] = [];
-    attSnap.forEach((d) => attendance.push(d.data() as AttendanceRecord));
+    let lastAttDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    const ATT_PAGE_SIZE = 500;
+    const MAX_ATT_PAGES = 20;
+    for (let page = 0; page < MAX_ATT_PAGES; page++) {
+      const qConstraints: any[] = [
+        where('timestamp', '!=', ''),
+        orderBy('timestamp', 'desc'),
+        limit(ATT_PAGE_SIZE),
+      ];
+      if (lastAttDoc) {
+        qConstraints.push(startAfter(lastAttDoc));
+      }
+      const attSnap = await getDocs(query(collection(firestoreDb, 'attendance'), ...qConstraints));
+      serverFirestoreStats.reads += Math.max(1, attSnap.size);
+      attSnap.forEach((d) => attendance.push(d.data() as AttendanceRecord));
+      if (attSnap.size < ATT_PAGE_SIZE || attSnap.empty) break;
+      lastAttDoc = attSnap.docs[attSnap.docs.length - 1];
+    }
 
     const settingsDoc = await getDoc(doc(firestoreDb, 'settings', 'global'));
     serverFirestoreStats.reads += 1;
@@ -3097,6 +3227,206 @@ async function startServer() {
 
   app.post('/api/login', handleLoginRequest);
   app.post('/api/auth/login', handleLoginRequest);
+
+  // ================= UNIVERSAL LINK / PERSONAL QR CODE LOGIN =================
+  app.post('/api/auth/link-login', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const userAgent = String(req.headers['user-agent'] || '');
+
+    try {
+      const rawTokenInput = req.body?.token ?? req.body?.url ?? '';
+      const rememberMe = req.body?.rememberMe !== false;
+
+      const rateStatus = checkLoginRateLimit(clientIp, 'link-login');
+      if (!rateStatus.allowed) {
+        res.status(429).json({
+          error: `พยายามเข้าสู่ระบบบ่อยเกินไป กรุณารอ ${rateStatus.retryAfterSeconds} วินาที`,
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: rateStatus.retryAfterSeconds,
+        });
+        return;
+      }
+
+      const verified = verifyPersonalAccessToken(String(rawTokenInput || ''));
+      if (!verified.valid || !verified.userId) {
+        recordFailedLoginAttempt(clientIp, 'link-login');
+        appendAuditLog({
+          action: 'LOGIN_FAILED',
+          username: 'qr_link',
+          ipAddress: clientIp,
+          userAgent,
+          status: 'failure',
+          reason: 'INVALID_ACCESS_LINK',
+          details: verified.error || 'ลิงก์หรือ QR Code ไม่ถูกต้อง',
+        });
+        res.status(401).json({
+          error: verified.error || 'ลิงก์หรือ QR Code เข้าสู่ระบบไม่ถูกต้อง',
+          code: 'INVALID_ACCESS_LINK',
+        });
+        return;
+      }
+
+      const user = await resolveUserByIdentifier(verified.userId);
+      if (!user) {
+        recordFailedLoginAttempt(clientIp, 'link-login');
+        res.status(404).json({
+          error: 'ไม่พบบัญชีผู้ใช้งานสำหรับลิงก์นี้',
+          code: 'USER_NOT_FOUND',
+        });
+        return;
+      }
+
+      if (user.is_active === false || user.status === 'inactive') {
+        res.status(403).json({
+          error: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ',
+          code: 'ACCOUNT_DISABLED',
+        });
+        return;
+      }
+
+      if (user.account_locked && !isSuperAdminRole(user.role)) {
+        res.status(403).json({
+          error: 'บัญชีถูกล็อกชั่วคราว กรุณาติดต่อผู้ดูแลระบบเพื่อปลดล็อก',
+          code: 'ACCOUNT_LOCKED',
+        });
+        return;
+      }
+
+      const currentVersion = Number(user.qrTokenVersion || 1);
+      if (verified.version !== currentVersion) {
+        recordFailedLoginAttempt(clientIp, 'link-login');
+        appendAuditLog({
+          action: 'LOGIN_FAILED',
+          userId: user.id,
+          username: user.username,
+          actorName: user.fullName,
+          role: user.role,
+          ipAddress: clientIp,
+          userAgent,
+          status: 'failure',
+          reason: 'ACCESS_LINK_REVOKED',
+          details: 'ลิงก์หรือ QR Code ถูกยกเลิกแล้ว',
+        });
+        res.status(401).json({
+          error: 'ลิงก์หรือ QR Code นี้ถูกยกเลิกหรือรีเซ็ตแล้ว กรุณาขอลิงก์ใหม่',
+          code: 'ACCESS_LINK_REVOKED',
+        });
+        return;
+      }
+
+      issueAuthSession(req, res, user, rememberMe, 'ลิงก์ส่วนตัว / QR Code', user.username);
+    } catch (err: any) {
+      console.error('Link login error:', err);
+      res.status(500).json({
+        error: 'เกิดข้อผิดพลาดในการเข้าสู่ระบบผ่านลิงก์ กรุณาลองใหม่',
+        code: 'SERVER_ERROR',
+      });
+    }
+  });
+
+  app.get('/api/auth/my-access-link', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser;
+    if (!user) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบ' });
+      return;
+    }
+    res.json(buildPersonalAccessPayload(req, user));
+  });
+
+  app.post('/api/auth/my-access-link/rotate', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const userIndex = db.users.findIndex((u) => u.id === req.authUser?.id);
+    if (userIndex === -1) {
+      res.status(404).json({ error: 'ไม่พบบัญชีผู้ใช้งาน' });
+      return;
+    }
+    const target = db.users[userIndex];
+    const nowIso = new Date().toISOString();
+    target.qrTokenVersion = Number(target.qrTokenVersion || 1) + 1;
+    target.qrTokenUpdatedAt = nowIso;
+    target.updatedAt = nowIso;
+    target.updated_at = nowIso;
+
+    saveDatabase(db);
+    await appendToAdminJournal({
+      entity: 'user',
+      op: 'update',
+      id: target.id,
+      data: target,
+      timestamp: nowIso,
+    });
+    void firestoreSet('users', target.id, target);
+    appendAuditLog({
+      action: 'ACCESS_LINK_ROTATED',
+      userId: target.id,
+      username: target.username,
+      actorName: target.fullName,
+      role: target.role,
+      targetId: target.id,
+      targetName: target.fullName,
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      status: 'success',
+      details: `สร้างลิงก์/QR เข้าสู่ระบบส่วนตัวใหม่ (เวอร์ชัน v${target.qrTokenVersion})`,
+    });
+
+    res.json(buildPersonalAccessPayload(req, target));
+  });
+
+  app.get('/api/admin/users/:id/access-link', requireAuth, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const target = db.users.find((u) => u.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'ไม่พบผู้ใช้งานที่ต้องการ' });
+      return;
+    }
+    if (!canManageTargetRole(req.authUser?.role, target.role)) {
+      res.status(403).json({ error: 'ไม่มีสิทธิ์เข้าถึงลิงก์ส่วนตัวของบัญชีระดับนี้' });
+      return;
+    }
+    res.json(buildPersonalAccessPayload(req, target));
+  });
+
+  app.post('/api/admin/users/:id/access-link/rotate', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const idx = db.users.findIndex((u) => u.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'ไม่พบผู้ใช้งานที่ต้องการ' });
+      return;
+    }
+    const target = db.users[idx];
+    if (!canManageTargetRole(req.authUser?.role, target.role)) {
+      res.status(403).json({ error: 'ไม่มีสิทธิ์รีเซ็ตลิงก์ของบัญชีระดับนี้' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    target.qrTokenVersion = Number(target.qrTokenVersion || 1) + 1;
+    target.qrTokenUpdatedAt = nowIso;
+    target.updatedAt = nowIso;
+    target.updated_at = nowIso;
+
+    saveDatabase(db);
+    await appendToAdminJournal({
+      entity: 'user',
+      op: 'update',
+      id: target.id,
+      data: target,
+      timestamp: nowIso,
+    });
+    void firestoreSet('users', target.id, target);
+    appendAuditLog({
+      action: 'ACCESS_LINK_ROTATED',
+      userId: req.authUser?.id,
+      username: req.authUser?.username,
+      actorName: req.authUser?.fullName,
+      role: req.authUser?.role,
+      targetId: target.id,
+      targetName: target.fullName,
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      status: 'success',
+      details: `ผู้ดูแลระบบออกลิงก์/QR ใหม่ให้ ${target.fullName} (เวอร์ชัน v${target.qrTokenVersion})`,
+    });
+
+    res.json(buildPersonalAccessPayload(req, target));
+  });
 
   // ================= FACE ID RECOGNITION AUTHENTICATION =================
   const FACE_DESCRIPTOR_LEN = 128;
@@ -5975,6 +6305,7 @@ async function startServer() {
         workLocationId,
         note,
         isOfflineRecord,
+        gpsUnavailable,
         customTimestamp,
         clientRecordId,
       } = req.body;
@@ -6052,12 +6383,41 @@ async function startServer() {
       const dateStr = thai.dateStr;
       const timeStr = thai.timeStr;
 
-      const recordLat = Number(latitude) || MANDATORY_CHECKIN_LOCATION.latitude;
-      const recordLon = Number(longitude) || MANDATORY_CHECKIN_LOCATION.longitude;
+      const parsedLat = Number(latitude);
+      const parsedLon = Number(longitude);
+      const hasValidCoords =
+        !gpsUnavailable &&
+        Number.isFinite(parsedLat) &&
+        Number.isFinite(parsedLon) &&
+        Math.abs(parsedLat) <= 90 &&
+        Math.abs(parsedLon) <= 180 &&
+        (parsedLat !== 0 || parsedLon !== 0);
 
-      const dbSelectedLoc =
+      const activeLocations = db.locations.filter((l) => l.isActive !== false);
+      let dbSelectedLoc =
         (workLocationId && db.locations.find((l) => l.id === String(workLocationId))) ||
-        db.locations.find((l) => l.id === MANDATORY_CHECKIN_LOCATION.id || l.code === MANDATORY_CHECKIN_LOCATION.code);
+        (user.assignedLocationId && db.locations.find((l) => l.id === user!.assignedLocationId && l.isActive !== false)) ||
+        undefined;
+
+      if (!dbSelectedLoc && hasValidCoords && activeLocations.length > 0) {
+        let nearestLoc: WorkLocation | undefined;
+        let minDist = Infinity;
+        for (const loc of activeLocations) {
+          if (loc.departmentId && loc.departmentId !== 'all' && loc.departmentId !== user.departmentId) continue;
+          const d = calculateDistanceMeters(parsedLat, parsedLon, loc.latitude, loc.longitude);
+          if (d < minDist) {
+            minDist = d;
+            nearestLoc = loc;
+          }
+        }
+        dbSelectedLoc = nearestLoc || activeLocations[0];
+      }
+
+      if (!dbSelectedLoc) {
+        dbSelectedLoc =
+          db.locations.find((l) => l.id === MANDATORY_CHECKIN_LOCATION.id || l.code === MANDATORY_CHECKIN_LOCATION.code) ||
+          activeLocations[0];
+      }
 
       const matchedWorkLocation: WorkLocation = dbSelectedLoc
         ? {
@@ -6074,17 +6434,31 @@ async function startServer() {
           }
         : MANDATORY_CHECKIN_LOCATION;
 
-      const calculatedDistance = calculateDistanceMeters(
-        recordLat,
-        recordLon,
-        matchedWorkLocation.latitude,
-        matchedWorkLocation.longitude
-      );
-      const isWithinGeofence = calculatedDistance <= (matchedWorkLocation.radiusMeters || 200);
+      if (db.settings?.enforceLocationGeofence && !hasValidCoords) {
+        res.status(400).json({
+          error: 'ไม่สามารถอ่านพิกัด GPS ของอุปกรณ์ได้ กรุณาเปิดสิทธิ์ตำแหน่ง (Location/GPS) เพื่อยืนยันการเช็คอินในรัศมีที่กำหนด',
+        });
+        return;
+      }
+
+      const recordLat = hasValidCoords ? parsedLat : matchedWorkLocation.latitude;
+      const recordLon = hasValidCoords ? parsedLon : matchedWorkLocation.longitude;
+
+      const calculatedDistance = hasValidCoords
+        ? calculateDistanceMeters(
+            recordLat,
+            recordLon,
+            matchedWorkLocation.latitude,
+            matchedWorkLocation.longitude
+          )
+        : undefined;
+      const isWithinGeofence = hasValidCoords
+        ? (calculatedDistance ?? Infinity) <= (matchedWorkLocation.radiusMeters || 200)
+        : false;
 
       if (db.settings?.enforceLocationGeofence && !isWithinGeofence) {
         res.status(400).json({
-          error: `อยู่นอกรัศมีจุดเช็คอิน ${matchedWorkLocation.name} (${calculatedDistance} ม. / กำหนดไม่เกิน ${matchedWorkLocation.radiusMeters || 200} ม.)`,
+          error: `อยู่นอกรัศมีจุดเช็คอิน ${matchedWorkLocation.name} (${calculatedDistance ?? '-'} ม. / กำหนดไม่เกิน ${matchedWorkLocation.radiusMeters || 200} ม.)`,
         });
         return;
       }
@@ -6142,7 +6516,13 @@ async function startServer() {
       const mapsUrl = `https://www.google.com/maps?q=${newRecord.latitude},${newRecord.longitude}`;
 
       const geofenceStatusText = matchedWorkLocation
-        ? `\n🎯 จุดปฏิบัติงาน: ${matchedWorkLocation.name} (${isWithinGeofence ? '✅ อยู่ในจุดพิกัด' : '⚠️ อยู่นอกรัศมี'} ${calculatedDistance} ม.)`
+        ? `\n🎯 จุดปฏิบัติงาน: ${matchedWorkLocation.name} (${
+            !hasValidCoords
+              ? '⚠️ ไม่มีสัญญาณ GPS อุปกรณ์'
+              : isWithinGeofence
+              ? `✅ อยู่ในจุดพิกัด ${calculatedDistance} ม.`
+              : `⚠️ อยู่นอกรัศมี ${calculatedDistance} ม.`
+          })`
         : '';
 
       const lineMessage = `\n${typeThai}
@@ -6537,42 +6917,86 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
     }
   });
 
-  app.post('/api/attendance/backup-snapshot', requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  app.post('/api/attendance/backup-snapshot', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       if (!fs.existsSync(BACKUPS_DIR)) {
         fs.mkdirSync(BACKUPS_DIR, { recursive: true });
       }
+      const thaiTodayStr = getThaiDateTime(new Date()).dateStr;
       const dateTag = new Date().toISOString().replace(/[:.]/g, '-');
       const snapshotId = `attendance-snapshot-${dateTag}`;
       const backupFile = path.join(BACKUPS_DIR, `${snapshotId}.json`);
+      const sortedAttendance = [...db.attendance].sort(
+        (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+      );
+      const roleCounts = {
+        employees: sortedAttendance.filter((r) => normalizeRole(r.userRole) === 'ROLE_EMPLOYEE').length,
+        admins: sortedAttendance.filter((r) => isAdminRole(r.userRole)).length,
+        managers: sortedAttendance.filter((r) => normalizeRole(r.userRole) === 'ROLE_MANAGER').length,
+        volunteers: sortedAttendance.filter((r) => normalizeRole(r.userRole) === 'ROLE_VOLUNTEER').length,
+      };
+      const timelineCounts = {
+        past: sortedAttendance.filter((r) => (r.date || '') < thaiTodayStr).length,
+        present: sortedAttendance.filter((r) => (r.date || '') === thaiTodayStr).length,
+        future: sortedAttendance.filter((r) => (r.date || '') > thaiTodayStr).length,
+      };
       const payload = {
-        title: 'Smart Time Attendance & Organization Backup (JSON)',
+        title: 'Smart Time Complete Archive (Past, Present, Future & All Organization Data)',
+        backupType: 'manual',
+        thaiDate: thaiTodayStr,
         timestamp: new Date().toISOString(),
         projectId: firestoreConfig?.projectId || 'smart-time-ca6f9',
-        totalRecords: db.attendance.length,
+        permanentRetention: true,
+        totalRecords: sortedAttendance.length,
+        roleCounts,
+        timelineCounts,
         counts: {
           users: db.users.length,
           departments: db.departments.length,
           locations: db.locations.length,
-          attendance: db.attendance.length,
+          attendance: sortedAttendance.length,
+          lineLogs: db.lineLogs.length,
+          auditLogs: recentAuditLogs.length,
         },
-        records: db.attendance,
+        records: sortedAttendance,
+        attendance: sortedAttendance,
         users: db.users.map(stripSensitiveUser),
         departments: db.departments,
         locations: db.locations,
         settings: db.settings,
+        lineLogs: db.lineLogs,
+        auditLogs: recentAuditLogs,
       };
       fs.writeFileSync(backupFile, JSON.stringify(payload, null, 2), 'utf-8');
+      rewriteAttendanceArchive(sortedAttendance);
+      await runDailyScheduledBackup(true);
 
       const fbResult = await saveBackupSnapshotToFirestore(snapshotId, payload);
 
+      appendAuditLog({
+        action: 'BACKUP_CREATE',
+        userId: req.authUser?.id,
+        username: req.authUser?.username,
+        actorName: req.authUser?.fullName,
+        role: req.authUser?.role,
+        targetId: path.basename(backupFile),
+        targetName: path.basename(backupFile),
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        status: 'success',
+        details: `จัดเก็บข้อมูลทั้งหมด (อดีต ${timelineCounts.past}, ปัจจุบัน ${timelineCounts.present}, อนาคต ${timelineCounts.future} • รวม ${sortedAttendance.length} รายการ)`,
+      });
+
       res.json({
-        message: 'สร้างจุดสำรองข้อมูลและจัดเก็บลง Firebase Cloud Firestore เรียบร้อยแล้ว',
+        message: 'จัดเก็บข้อมูลทั้งหมดทั้งในอดีต ปัจจุบัน และอนาคตลงฐานข้อมูลกลางและ Cloud Firestore เรียบร้อยแล้ว',
         backupFile: path.basename(backupFile),
         backupId: snapshotId,
         firebaseStored: fbResult.stored,
         projectId: firestoreConfig?.projectId || 'smart-time-ca6f9',
-        totalRecords: db.attendance.length,
+        totalRecords: sortedAttendance.length,
+        roleCounts,
+        timelineCounts,
+        counts: payload.counts,
         timestamp: payload.timestamp,
       });
     } catch (err: any) {
@@ -6719,7 +7143,7 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
     res.json(result);
   });
 
-  // ================= CENTRAL DATABASE SHIELD & AUTOMATED 00:00 DAILY BACKUP (365-DAY RETENTION) =================
+  // ================= CENTRAL DATABASE SHIELD & AUTOMATED 00:00 DAILY BACKUP (PERMANENT ARCHIVE) =================
   const DAILY_BACKUP_RETENTION_DAYS = 365;
 
   async function runDailyScheduledBackup(force = false): Promise<{ created: boolean; filename?: string }> {
@@ -6740,6 +7164,7 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
         title: `Automated Daily Backup (${dateStr} 00:00 GMT+7)`,
         backupType: 'daily',
         thaiDate: dateStr,
+        permanentRetention: true,
         timestamp: new Date().toISOString(),
         projectId: firestoreConfig?.projectId || 'smart-time-ca6f9',
         counts: {
@@ -6747,36 +7172,21 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
           departments: db.departments.length,
           locations: db.locations.length,
           attendance: db.attendance.length,
+          lineLogs: db.lineLogs.length,
+          auditLogs: recentAuditLogs.length,
         },
         users: db.users.map(stripSensitiveUser),
         departments: db.departments,
         locations: db.locations,
         attendance: db.attendance,
         settings: db.settings,
+        lineLogs: db.lineLogs,
+        auditLogs: recentAuditLogs,
       };
       fs.writeFileSync(targetFile, JSON.stringify(safePayload, null, 2), 'utf-8');
       lastBackupTimestamp = safePayload.timestamp;
 
       void saveBackupSnapshotToFirestore(`daily-${dateStr}`, safePayload);
-
-      // Retain ALL daily backups >= 365 days; remove only daily backups older than 365 days
-      const cutoffMs = Date.now() - DAILY_BACKUP_RETENTION_DAYS * 24 * 60 * 60 * 1000;
-      try {
-        const files = fs.readdirSync(BACKUPS_DIR);
-        for (const f of files) {
-          if (f.startsWith('daily-') && f.endsWith('.json')) {
-            const match = f.match(/^daily-(\d{4}-\d{2}-\d{2})\.json$/);
-            if (match) {
-              const fileDateMs = Date.parse(`${match[1]}T00:00:00+07:00`);
-              if (Number.isFinite(fileDateMs) && fileDateMs < cutoffMs) {
-                try {
-                  fs.unlinkSync(path.join(BACKUPS_DIR, f));
-                } catch {}
-              }
-            }
-          }
-        }
-      } catch {}
 
       appendAuditLog({
         action: 'BACKUP_CREATE',
@@ -6786,10 +7196,10 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
         targetId: filename,
         targetName: filename,
         status: 'success',
-        details: `สำรองข้อมูลอัตโนมัติประจำวัน ${dateStr} (เก็บย้อนหลัง ${DAILY_BACKUP_RETENTION_DAYS} วัน) • บุคลากร ${db.users.length}, ลงเวลา ${db.attendance.length}`,
+        details: `สำรองข้อมูลอัตโนมัติประจำวัน ${dateStr} (จัดเก็บถาวรตลอดไป) • บุคลากร ${db.users.length}, ลงเวลา ${db.attendance.length}`,
       });
 
-      console.log(`💾 Daily automated backup created: ${filename} (retention >= ${DAILY_BACKUP_RETENTION_DAYS} days)`);
+      console.log(`💾 Daily automated backup created: ${filename} (permanent retention)`);
       return { created: true, filename };
     } catch (err) {
       console.error('Daily backup scheduler error:', err);
@@ -6797,12 +7207,12 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
     }
   }
 
-  // Ensure today's daily backup exists on startup & schedule midnight GMT+7 trigger
+  // Ensure today's daily backup exists on startup & auto-archive every future day continuously
   void runDailyScheduledBackup(false);
   const dailyBackupTimer = setInterval(() => {
     const thai = getThaiDateTime(new Date());
-    // Trigger during 00:00 - 00:05 Bangkok time if today's file hasn't been written yet
-    if (thai.timeStr >= '00:00:00' && thai.timeStr < '00:05:00') {
+    const todayFile = path.join(BACKUPS_DIR, `daily-${thai.dateStr}.json`);
+    if (!fs.existsSync(todayFile)) {
       void runDailyScheduledBackup(false);
     }
   }, 60 * 1000);
@@ -6876,7 +7286,7 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
         .sort()
         .reverse();
 
-      const backups: BackupSnapshotInfo[] = files.slice(0, 400).map((f) => {
+      const backups: BackupSnapshotInfo[] = files.map((f) => {
         const fullPath = path.join(BACKUPS_DIR, f);
         const stat = fs.statSync(fullPath);
         const type: BackupSnapshotInfo['type'] = f.startsWith('daily-')
@@ -7096,7 +7506,13 @@ ${newRecord.note ? `📝 หมายเหตุ/ภารกิจ: ${newRecor
       }
 
       if (incomingAtt) {
+        const restoreMode = req.body?.mode === 'replace' ? 'replace' : 'merge';
         const attMap = new Map<string, AttendanceRecord>();
+        if (restoreMode === 'merge') {
+          for (const existingRec of db.attendance) {
+            if (existingRec && existingRec.id) attMap.set(existingRec.id, existingRec);
+          }
+        }
         for (const r of incomingAtt) {
           if (r && r.id) attMap.set(r.id, r);
         }

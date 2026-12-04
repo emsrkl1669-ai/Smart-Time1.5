@@ -27,6 +27,7 @@ interface AuthContextValue {
     identifier?: string;
     rememberMe?: boolean;
   }) => Promise<AuthResponse>;
+  loginWithLinkToken: (tokenOrUrl: string, rememberMe?: boolean) => Promise<AuthResponse>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<boolean>;
   updateUser: (user: User | null) => void;
@@ -222,6 +223,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
+  const loginWithLinkToken = useCallback(
+    async (tokenOrUrl: string, rememberMe: boolean = true): Promise<AuthResponse> => {
+      setSessionError(null);
+      const res = await api.loginWithLinkToken(tokenOrUrl, rememberMe);
+      setUser(res.user);
+      setToken(res.token);
+      if (res.sessionTimeoutMs && res.sessionTimeoutMs > 0) {
+        setSessionTimeoutMs(res.sessionTimeoutMs);
+      }
+      lastActivityRef.current = Date.now();
+      return res;
+    },
+    []
+  );
+
   const logout = useCallback(async () => {
     await api.logout();
     setUser(null);
@@ -264,6 +280,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         loginWithFaceId,
         loginWithFingerprint,
+        loginWithLinkToken,
         logout,
         refreshSession,
         updateUser,

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { LogIn, LogOut, Clock, Calendar, CheckCircle, ShieldAlert, Sparkles, Building2, Bell, MapPin, Smartphone, QrCode, HeartHandshake } from 'lucide-react';
-import { User, AttendanceType, WorkLocation, isAdminRole, isSuperAdminRole, isVolunteerRole } from '../types';
+import { User, AttendanceType, AttendanceRecord, WorkLocation, isAdminRole, isSuperAdminRole, isVolunteerRole } from '../types';
 import { CameraCapture } from './CameraCapture';
 import { LocationPicker, LocationData } from './LocationPicker';
 import { api, isOnline } from '../services/api';
@@ -19,13 +19,15 @@ interface CheckInCardProps {
   currentUser: User;
   workLocations?: WorkLocation[];
   enforceGeofence?: boolean;
-  onAttendanceSuccess: () => void;
+  requirePhoto?: boolean;
+  onAttendanceSuccess: (record?: AttendanceRecord) => void;
 }
 
 export const CheckInCard: React.FC<CheckInCardProps> = ({
   currentUser,
   workLocations = [],
   enforceGeofence = false,
+  requirePhoto = true,
   onAttendanceSuccess,
 }) => {
   // Current Time State
@@ -65,7 +67,7 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
   const [hours, minutes, seconds] = thai.timeStr.split(':');
 
   const handleSubmit = async (type: AttendanceType) => {
-    if (!photo) {
+    if (requirePhoto && !photo) {
       setStatusFeedback({
         type: 'error',
         title: 'ยังไม่ได้ถ่ายภาพยืนยันตัวตน',
@@ -79,6 +81,15 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
         type: 'error',
         title: 'กำลังค้นหาพิกัด GPS',
         message: 'กรุณารอสักครู่ให้ระบบดึงพิกัดสถานที่ปฏิบัติงานแล้วลองใหม่อีกครั้ง',
+      });
+      return;
+    }
+
+    if (enforceGeofence && location.gpsUnavailable) {
+      setStatusFeedback({
+        type: 'error',
+        title: 'ไม่พบพิกัด GPS จากอุปกรณ์',
+        message: 'ระบบกำหนดให้ตรวจสอบตำแหน่ง GPS ก่อนลงเวลา กรุณาเปิดสิทธิ์ Location แล้วกด "เช็คระยะ GPS" อีกครั้ง',
       });
       return;
     }
@@ -103,6 +114,7 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
         latitude: location.latitude,
         longitude: location.longitude,
         accuracy: location.accuracy,
+        gpsUnavailable: location.gpsUnavailable,
         locationName: location.locationName,
         address: location.detailedAddress || location.locationName,
         workLocationId: location.selectedWorkLocationId || 'loc_bualuang_hq',
@@ -112,7 +124,7 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
       setStatusFeedback({
         type: 'success',
         title: type === 'check_in' ? '🟢 บันทึกเข้างานสำเร็จ!' : '🔴 บันทึกออกงานสำเร็จ!',
-        message: res.message,
+        message: `${res.message} (${res.record.userName} • ${res.record.date} เวลา ${res.record.time} น.)`,
         isOffline: res.offline,
         lineStatus: res.record.lineNotificationStatus,
         qrVerificationCode: res.record.qrVerificationCode,
@@ -123,8 +135,8 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
       setPhoto('');
       setNote('');
 
-      // Refresh list
-      onAttendanceSuccess();
+      // Immediately update UI & refresh full state
+      onAttendanceSuccess(res.record);
     } catch (err: any) {
       console.error('Error submitting attendance:', err);
       setStatusFeedback({
@@ -173,10 +185,10 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
             </p>
           </div>
 
-          {/* Targeted LINE Notification Notification Info */}
+          {/* Targeted LINE Notification Info */}
           <div className="bg-white/10 backdrop-blur-md rounded-2xl p-3 border border-white/15 w-full md:max-w-xs text-xs shrink-0">
             <div className="flex items-center gap-1.5 text-emerald-300 font-semibold mb-1">
-              <Bell className="w-3.5 h-3.5 animate-bounce shrink-0" />
+              <Bell className="w-3.5 h-3.5 shrink-0" />
               <span>การแจ้งเตือนแบบเจาะจงกลุ่ม</span>
             </div>
             <p className="text-slate-200 text-[11px] leading-relaxed">
@@ -190,8 +202,7 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
           <div className="flex items-center gap-2 text-slate-300 text-xs sm:text-sm">
             <Calendar className="w-4 h-4 text-sky-400" />
             <span className="font-medium">{thai.fullThaiDate}</span>
-            <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-400/30 flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-400/30">
               เวลาจริงประเทศไทย GMT+7
             </span>
           </div>
@@ -199,9 +210,9 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
           <div className="flex items-baseline gap-1 bg-black/40 px-3.5 py-1.5 rounded-xl border border-white/10 font-mono text-emerald-400">
             <Clock className="w-4 h-4 text-emerald-400 self-center mr-1" />
             <span className="text-xl sm:text-2xl font-bold">{hours}</span>
-            <span className="animate-pulse text-lg font-bold">:</span>
+            <span className="text-lg font-bold">:</span>
             <span className="text-xl sm:text-2xl font-bold">{minutes}</span>
-            <span className="animate-pulse text-lg font-bold">:</span>
+            <span className="text-lg font-bold">:</span>
             <span className="text-sm font-semibold text-emerald-300">{seconds}</span>
           </div>
         </div>
@@ -349,7 +360,7 @@ export const CheckInCard: React.FC<CheckInCardProps> = ({
         <div className="pt-2">
           {!isOnline() && (
             <div className="mb-3 p-2.5 bg-amber-50 rounded-xl border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
-              <span className="flex h-2 w-2 rounded-full bg-amber-500 animate-ping" />
+              <span className="flex h-2 w-2 rounded-full bg-amber-500 shrink-0" />
               <span>
                 <strong>โหมดออฟไลน์:</strong> บันทึกเวลาได้ทันทีโดยไม่ต้องใช้อินเทอร์เน็ต ข้อมูลจะซิงค์อัตโนมัติเมื่อเชื่อมต่อ
               </span>

@@ -536,6 +536,71 @@ export const authService = {
     cacheService.invalidateMany(['users:', 'user:', 'audit_logs:']);
     return data;
   },
+
+  async loginWithLinkToken(tokenOrUrl, rememberMe = true) {
+    const cleanInput = String(tokenOrUrl || '').trim();
+    if (!cleanInput) {
+      throw new Error('กรุณาระบุลิงก์หรือ QR Code สำหรับเข้าสู่ระบบ');
+    }
+
+    setStatusMonitor('connecting', 'กำลังตรวจสอบลิงก์ / QR Code เข้าสู่ระบบ...');
+
+    const data = await apiService.callBackendJson(
+      '/api/auth/link-login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: cleanInput, rememberMe }),
+      },
+      'ไม่สามารถเข้าสู่ระบบด้วยลิงก์หรือ QR Code นี้ได้',
+      { retries: 1 }
+    );
+
+    setAuthTokens(data.token, data.refreshToken || null, rememberMe);
+    if (rememberMe && data?.user?.username) {
+      setRememberedUsername(data.user.username);
+    }
+    memoryUser = data.user;
+    cacheService.clearAll();
+    setStatusMonitor('connected', 'เข้าสู่ระบบด้วยลิงก์ / QR Code สำเร็จ');
+    return data;
+  },
+
+  async getMyAccessLink() {
+    return apiService.callBackendJson(
+      '/api/auth/my-access-link',
+      undefined,
+      'ไม่สามารถสร้างลิงก์ / QR Code ส่วนตัวได้'
+    );
+  },
+
+  async rotateMyAccessLink() {
+    const res = await apiService.callBackendJson(
+      '/api/auth/my-access-link/rotate',
+      { method: 'POST' },
+      'ไม่สามารถรีเซ็ตลิงก์ / QR Code ส่วนตัวได้'
+    );
+    cacheService.invalidateMany(['users:', 'user:', 'audit_logs:']);
+    return res;
+  },
+
+  async getUserAccessLink(userId) {
+    return apiService.callBackendJson(
+      `/api/admin/users/${encodeURIComponent(userId)}/access-link`,
+      undefined,
+      'ไม่สามารถโหลดลิงก์เข้าสู่ระบบของผู้ใช้งานได้'
+    );
+  },
+
+  async rotateUserAccessLink(userId) {
+    const res = await apiService.callBackendJson(
+      `/api/admin/users/${encodeURIComponent(userId)}/access-link/rotate`,
+      { method: 'POST' },
+      'ไม่สามารถรีเซ็ตลิงก์เข้าสู่ระบบของผู้ใช้งานได้'
+    );
+    cacheService.invalidateMany(['users:', 'user:', 'audit_logs:']);
+    return res;
+  },
 };
 
 export default authService;

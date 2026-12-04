@@ -499,7 +499,16 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       ? 'ปิดใช้งานรหัสผ่าน (กรุณาตั้งรหัสใหม่ก่อนเข้าสู่ระบบ)'
       : 'รหัสผ่านส่วนตัวของท่าน (หากลืมให้ผู้ดูแลระบบตั้งรหัสชั่วคราวใหม่)';
     const cleanUsername = normalizeIdentifier(user.username) || user.username;
-    const personalUrl = `${getPublicAppUrl()}?u=${encodeURIComponent(cleanUsername)}`;
+    let personalUrl = `${getPublicAppUrl()}?u=${encodeURIComponent(cleanUsername)}`;
+    try {
+      const accessInfo = await api.getUserAccessLink(user.id);
+      if (accessInfo?.url) {
+        personalUrl = accessInfo.url;
+      }
+    } catch {
+      // Fallback cleanly to ?u= pre-fill link if token fetch fails
+    }
+
     const text = `🔐 ข้อมูลเข้าใช้งานระบบ Smart Time Attendance (ความลับเฉพาะบุคคล)\n` +
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
       `👤 ชื่อ-นามสกุล: ${user.fullName}\n` +
@@ -508,8 +517,8 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
       `🪪 รหัสพนักงาน: ${user.employeeCode}\n\n` +
       `🆔 ชื่อผู้ใช้งาน (Username): ${cleanUsername}\n` +
       `🔑 รหัสผ่าน (Password): ${pw}\n\n` +
-      `🌐 ลิงก์เข้าใช้งานระบบ: ${personalUrl}\n` +
-      `(คลิกลิงก์เพื่อเปิดหน้าระบบและกรอกชื่อผู้ใช้ให้อัตโนมัติ สามารถเข้าใช้งานได้จากทุกเครื่อง ทุกอุปกรณ์)\n\n` +
+      `🌐 ลิงก์เข้าสู่ระบบทันที (1-Tap): ${personalUrl}\n` +
+      `(แตะลิงก์เพื่อเข้าสู่ระบบได้ทันที หรือเข้าด้วยรหัสผ่าน / QR Code จากทุกเครื่อง ทุกอุปกรณ์)\n\n` +
       `⚠️ คำเตือนความปลอดภัย: ข้อมูลนี้เป็นความลับเฉพาะตัวบุคคล กรุณาอย่าส่งต่อให้ผู้อื่น เพื่อความโปร่งใสและถูกต้องของข้อมูลการลงเวลาทำงาน\n` +
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`;
 

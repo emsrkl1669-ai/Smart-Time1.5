@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
+import QRCode from 'qrcode';
 import { User, UserDocument, getRoleLabelThai } from '../types';
-import { api, getPublicAppUrl } from '../services/api';
+import { api, getPublicAppUrl, copyTextToClipboard } from '../services/api';
 import { getThaiDateTime } from '../utils/thaiTime';
 import {
   captureLiveFaceFrames,
@@ -27,6 +28,10 @@ import {
   Fingerprint,
   Camera,
   ExternalLink,
+  QrCode,
+  Copy,
+  Check,
+  RefreshCw,
 } from 'lucide-react';
 
 interface UserProfilePanelProps {
@@ -73,15 +78,78 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({ user, onUser
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  // Personal Link & QR Access States
+  const [personalUrl, setPersonalUrl] = useState<string>('');
+  const [personalQrImg, setPersonalQrImg] = useState<string>('');
+  const [tokenVersion, setTokenVersion] = useState<number>(Number(user.qrTokenVersion || 1));
+  const [copiedPersonalLink, setCopiedPersonalLink] = useState(false);
+  const [rotatingLink, setRotatingLink] = useState(false);
+
   useEffect(() => {
     void checkBiometricSupport().then(setBioSupport);
+    let active = true;
+    api
+      .getMyAccessLink()
+      .then((info) => {
+        if (!active) return;
+        const cleanBase = getPublicAppUrl().replace(/\/+$/, '');
+        const resolved = info?.token && cleanBase ? `${cleanBase}/?t=${encodeURIComponent(info.token)}` : info?.url || '';
+        setPersonalUrl(resolved);
+        setTokenVersion(Number(info?.qrTokenVersion || 1));
+        if (resolved) {
+          void QRCode.toDataURL(resolved, {
+            width: 320,
+            margin: 2,
+            color: { dark: '#1e1b4b', light: '#ffffff' },
+          }).then((qr) => {
+            if (active) setPersonalQrImg(qr);
+          });
+        }
+      })
+      .catch(() => {});
+
     return () => {
+      active = false;
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
       }
     };
-  }, []);
+  }, [user.id]);
+
+  const handleCopyPersonalUrl = async () => {
+    if (!personalUrl) return;
+    const ok = await copyTextToClipboard(personalUrl);
+    if (ok) {
+      setCopiedPersonalLink(true);
+      setTimeout(() => setCopiedPersonalLink(false), 2500);
+    }
+  };
+
+  const handleRotateMyLink = async () => {
+    setRotatingLink(true);
+    setStatusMsg(null);
+    try {
+      const info = await api.rotateMyAccessLink();
+      const cleanBase = getPublicAppUrl().replace(/\/+$/, '');
+      const resolved = info?.token && cleanBase ? `${cleanBase}/?t=${encodeURIComponent(info.token)}` : info?.url || '';
+      setPersonalUrl(resolved);
+      setTokenVersion(Number(info?.qrTokenVersion || 1));
+      if (resolved) {
+        const qr = await QRCode.toDataURL(resolved, {
+          width: 320,
+          margin: 2,
+          color: { dark: '#1e1b4b', light: '#ffffff' },
+        });
+        setPersonalQrImg(qr);
+      }
+      setStatusMsg({ type: 'success', text: 'ออกลิงก์และ QR Code เข้าสู่ระบบส่วนตัวใหม่แล้ว (ลิงก์เดิมถูกยกเลิก)' });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'ไม่สามารถออกลิงก์ใหม่ได้' });
+    } finally {
+      setRotatingLink(false);
+    }
+  };
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -510,6 +578,64 @@ export const UserProfilePanel: React.FC<UserProfilePanelProps> = ({ user, onUser
               >
                 <Fingerprint className="w-4 h-4" />
                 <span>{bioBusy ? 'กำลังบันทึก...' : 'เพิ่มลายนิ้วมือเครื่องนี้'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Personal Link & QR Code Quick Access Card */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs">
+        <div className="flex flex-col sm:flex-row items-center gap-4">
+          <div className="p-2.5 bg-slate-50 rounded-2xl border border-slate-200 shrink-0">
+            {personalQrImg ? (
+              <img src={personalQrImg} alt="Personal Login QR" className="w-28 h-28 rounded-xl block" />
+            ) : (
+              <div className="w-28 h-28 flex items-center justify-center text-[11px] text-slate-400">
+                กำลังสร้าง QR...
+              </div>
+            )}
+          </div>
+          <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+            <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <QrCode className="w-4 h-4 text-indigo-600 shrink-0" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  ลิงก์ & QR Code เข้าสู่ระบบส่วนตัวของฉัน (v{tokenVersion})
+                </h3>
+              </div>
+            </div>
+            <p className="text-xs text-slate-500">
+              บันทึกภาพ QR Code หรือคัดลอกลิงก์ส่วนตัวไว้ใช้สแกนเข้าสู่ระบบได้ทันทีทุกเครื่องโดยไม่ต้องพิมพ์รหัสผ่าน
+            </p>
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+              <button
+                type="button"
+                disabled={!personalUrl}
+                onClick={() => void handleCopyPersonalUrl()}
+                className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {copiedPersonalLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedPersonalLink ? 'คัดลอกลิงก์แล้ว' : 'คัดลอกลิงก์ส่วนตัว'}</span>
+              </button>
+              {personalQrImg && (
+                <a
+                  href={personalQrImg}
+                  download={`smarttime-qr-${user.username}.png`}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>บันทึกรูป QR</span>
+                </a>
+              )}
+              <button
+                type="button"
+                disabled={rotatingLink}
+                onClick={() => void handleRotateMyLink()}
+                className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${rotatingLink ? 'animate-spin' : ''}`} />
+                <span>{rotatingLink ? 'กำลังสร้างใหม่...' : 'ออกลิงก์/QR ใหม่ (ยกเลิกอันเดิม)'}</span>
               </button>
             </div>
           </div>

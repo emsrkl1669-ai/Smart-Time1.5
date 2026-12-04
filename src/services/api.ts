@@ -1,4 +1,5 @@
 import {
+  Role,
   User,
   UserDocument,
   Department,
@@ -360,6 +361,57 @@ export const api = {
       notifyLocalMutation('users_updated', res.user);
     }
     return res;
+  },
+
+  async loginWithLinkToken(tokenOrUrl: string, rememberMe: boolean = true): Promise<AuthResponse> {
+    return authService.loginWithLinkToken(tokenOrUrl, rememberMe);
+  },
+
+  async getMyAccessLink() {
+    return authService.getMyAccessLink();
+  },
+
+  async rotateMyAccessLink() {
+    return authService.rotateMyAccessLink();
+  },
+
+  async getUserAccessLink(userId: string) {
+    return authService.getUserAccessLink(userId);
+  },
+
+  async rotateUserAccessLink(userId: string) {
+    return authService.rotateUserAccessLink(userId);
+  },
+
+  async verifyAttendanceCode(code: string): Promise<{
+    valid: boolean;
+    error?: string;
+    record?: {
+      id: string;
+      qrVerificationCode?: string;
+      userName: string;
+      userRole: Role;
+      departmentName: string;
+      type: 'check_in' | 'check_out';
+      date: string;
+      time: string;
+      locationName: string;
+      address?: string;
+      isWithinGeofence?: boolean;
+    };
+  }> {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) return { valid: false, error: 'รหัสยืนยันไม่ถูกต้อง' };
+    try {
+      const res = await freshFetch(`/api/attendance/verify/${encodeURIComponent(cleanCode)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { valid: false, error: data.error || 'ไม่พบข้อมูลการลงเวลาสำหรับ QR Code นี้' };
+      }
+      return data;
+    } catch {
+      return { valid: false, error: 'ไม่สามารถเชื่อมต่อเพื่อตรวจสอบ QR Code ได้' };
+    }
   },
 
   async logout(): Promise<void> {
@@ -982,7 +1034,19 @@ export const api = {
       )) || [];
 
     const offlineQueue = await getOfflineQueue();
-    return offlineQueue.length > 0 ? [...offlineQueue, ...records] : records;
+    if (offlineQueue.length === 0) return records;
+    const seenKeys = new Set<string>();
+    records.forEach((r) => {
+      if (r.id) seenKeys.add(r.id);
+      if (r.clientRecordId) seenKeys.add(r.clientRecordId);
+    });
+    const pendingOnly = offlineQueue.filter((q) => {
+      if (seenKeys.has(q.id) || (q.clientRecordId && seenKeys.has(q.clientRecordId))) return false;
+      if (userScope && q.userId !== userScope) return false;
+      if (deptScope && q.departmentId !== deptScope) return false;
+      return true;
+    });
+    return pendingOnly.length > 0 ? [...pendingOnly, ...records] : records;
   },
 
   async recordAttendance(payload: {
@@ -996,6 +1060,7 @@ export const api = {
     address?: string;
     workLocationId?: string;
     note?: string;
+    gpsUnavailable?: boolean;
     customTimestamp?: string;
   }): Promise<{ record: AttendanceRecord; offline: boolean; message: string }> {
     const user = this.getCurrentUser();
@@ -1198,13 +1263,19 @@ export const api = {
       }
     }
 
-    if (!handledViaBackend) {
+    let confirmedIds: string[] = [];
+    if (handledViaBackend) {
+      confirmedIds = queue.map((r) => r.id);
+    } else {
       const fbSaved = await syncAttendanceBatchToFirestore(queue);
-      syncedRecords = fbSaved.length > 0 ? fbSaved : queue;
-      syncedCount = syncedRecords.length;
+      syncedRecords = fbSaved;
+      syncedCount = fbSaved.length;
+      confirmedIds = fbSaved.map((r) => r.clientRecordId || r.id).filter(Boolean) as string[];
     }
 
-    await removeManyFromOfflineQueueAsync(queue.map((r) => r.id));
+    if (confirmedIds.length > 0) {
+      await removeManyFromOfflineQueueAsync(confirmedIds);
+    }
     cacheService.invalidateMany(['attendance:', 'meta:', 'audit_logs:']);
     notifyLocalMutation('attendance_updated');
     return {
@@ -1332,6 +1403,25 @@ export const api = {
     firebaseStored?: boolean;
     projectId?: string;
     totalRecords: number;
+    timelineCounts?: {
+      past: number;
+      present: number;
+      future: number;
+    };
+    counts?: {
+      users: number;
+      departments: number;
+      locations: number;
+      attendance: number;
+      lineLogs?: number;
+      auditLogs?: number;
+    };
+    roleCounts?: {
+      employees: number;
+      admins: number;
+      managers: number;
+      volunteers: number;
+    };
     timestamp: string;
   }> {
     return callBackendJson(

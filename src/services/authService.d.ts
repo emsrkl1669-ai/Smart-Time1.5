@@ -49,4 +49,23 @@ export const authService: {
     rememberMe?: boolean;
   }): Promise<AuthResponse>;
   removeFingerprint(credId: string): Promise<{ message: string; user: User }>;
+  loginWithLinkToken(tokenOrUrl: string, rememberMe?: boolean): Promise<AuthResponse>;
+  getMyAccessLink(): Promise<PersonalAccessLinkInfo>;
+  rotateMyAccessLink(): Promise<PersonalAccessLinkInfo>;
+  getUserAccessLink(userId: string): Promise<PersonalAccessLinkInfo>;
+  rotateUserAccessLink(userId: string): Promise<PersonalAccessLinkInfo>;
 };
+
+export interface PersonalAccessLinkInfo {
+  url: string;
+  token: string;
+  userId: string;
+  username: string;
+  fullName: string;
+  role: Role;
+  departmentName: string;
+  employeeCode: string;
+  position: string;
+  qrTokenVersion: number;
+  updatedAt?: string;
+}

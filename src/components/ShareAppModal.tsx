@@ -21,8 +21,9 @@ import {
   Send,
   Sparkles,
   Info,
+  RefreshCw,
 } from 'lucide-react';
-import { User, Department, isAdminRole, canManageTargetRole } from '../types';
+import { User, Department, isAdminRole, canManageTargetRole, getRoleLabelThai } from '../types';
 import { api, getPublicAppUrl, copyTextToClipboard } from '../services/api';
 
 interface ShareAppModalProps {
@@ -81,6 +82,11 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
   const [inlineRequireChange, setInlineRequireChange] = useState(false);
   const [isIssuingInline, setIsIssuingInline] = useState(false);
   const [inlineResetError, setInlineResetError] = useState<string | null>(null);
+  const [signedTokenUrl, setSignedTokenUrl] = useState<string>('');
+  const [tokenVersion, setTokenVersion] = useState<number>(1);
+  const [loadingPersonalLink, setLoadingPersonalLink] = useState(false);
+  const [rotatingPersonalLink, setRotatingPersonalLink] = useState(false);
+  const [userQrBadgeUrl, setUserQrBadgeUrl] = useState<string>('');
 
   // Base URL (Uses Public Shared URL so external devices/phones can access without Google developer auth)
   const baseUrl = typeof window !== 'undefined' ? getPublicAppUrl() : '';
@@ -134,8 +140,60 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
     }
   };
 
-  // Personal Direct Login URL with auto-fill username query
-  const personalLoginUrl = `${baseUrl}?u=${encodeURIComponent(selectedUser.username)}`;
+  // Load signed 1-tap login link (?t=...) for selected user
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    const isSelf = selectedUser.id === currentUser.id;
+    const canFetchLink = isSelf || (isAdmin && canManageTargetRole(currentUser.role, selectedUser.role));
+    if (!canFetchLink) {
+      setSignedTokenUrl('');
+      return;
+    }
+
+    setLoadingPersonalLink(true);
+    const fetcher = isSelf ? api.getMyAccessLink() : api.getUserAccessLink(selectedUser.id);
+    fetcher
+      .then((info) => {
+        if (!active) return;
+        const cleanBase = baseUrl.replace(/\/+$/, '');
+        const resolvedUrl = info?.token && cleanBase ? `${cleanBase}/?t=${encodeURIComponent(info.token)}` : info?.url || '';
+        setSignedTokenUrl(resolvedUrl);
+        setTokenVersion(Number(info?.qrTokenVersion || 1));
+      })
+      .catch(() => {
+        if (active) setSignedTokenUrl('');
+      })
+      .finally(() => {
+        if (active) setLoadingPersonalLink(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, selectedUser.id, currentUser.id, currentUser.role, isAdmin, baseUrl]);
+
+  const handleRotatePersonalLink = async () => {
+    const isSelf = selectedUser.id === currentUser.id;
+    setRotatingPersonalLink(true);
+    try {
+      const info = isSelf ? await api.rotateMyAccessLink() : await api.rotateUserAccessLink(selectedUser.id);
+      const cleanBase = baseUrl.replace(/\/+$/, '');
+      const resolvedUrl = info?.token && cleanBase ? `${cleanBase}/?t=${encodeURIComponent(info.token)}` : info?.url || '';
+      setSignedTokenUrl(resolvedUrl);
+      setTokenVersion(Number(info?.qrTokenVersion || 1));
+      setShareSuccessToast(`ออกลิงก์และ QR Code ใหม่ให้ "${selectedUser.fullName}" แล้ว (ยกเลิกอันเดิมอัตโนมัติ)`);
+      setTimeout(() => setShareSuccessToast(null), 3500);
+      onRefresh?.();
+    } catch (err: any) {
+      setInlineResetError(err?.message || 'ไม่สามารถออกลิงก์ใหม่ได้');
+    } finally {
+      setRotatingPersonalLink(false);
+    }
+  };
+
+  // Personal Direct Login URL (uses signed 1-tap token when available, with username fallback)
+  const personalLoginUrl = signedTokenUrl || `${baseUrl}?u=${encodeURIComponent(selectedUser.username)}`;
 
   // Generate App QR Code
   useEffect(() => {
@@ -153,21 +211,74 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
       .catch((err) => console.error('Failed to generate App QR', err));
   }, [baseUrl]);
 
-  // Generate Personal Login QR Code
+  // Generate Personal Login QR Code + Printable Badge Card
   useEffect(() => {
     if (!personalLoginUrl) return;
+    let active = true;
     QRCode.toDataURL(personalLoginUrl, {
       width: 400,
       margin: 2,
       color: {
-        dark: '#1e1b4b', // deep indigo
+        dark: '#1e1b4b',
         light: '#ffffff',
       },
-      errorCorrectionLevel: 'H',
+      errorCorrectionLevel: 'M',
     })
-      .then((url) => setUserQrUrl(url))
+      .then((url) => {
+        if (!active) return;
+        setUserQrUrl(url);
+        // Render printable badge PNG card on canvas
+        const img = new Image();
+        img.onload = () => {
+          if (!active) return;
+          const canvas = document.createElement('canvas');
+          canvas.width = 640;
+          canvas.height = 820;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(0, 0, 640, 820);
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.roundRect(28, 28, 584, 764, 28);
+          ctx.fill();
+
+          ctx.fillStyle = '#1e1b4b';
+          ctx.beginPath();
+          ctx.roundRect(28, 28, 584, 150, [28, 28, 0, 0]);
+          ctx.fill();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 28px Kanit, "Noto Sans Thai", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('Smart Time Attendance', 320, 86);
+          ctx.fillStyle = '#c7d2fe';
+          ctx.font = '18px Kanit, "Noto Sans Thai", sans-serif';
+          ctx.fillText('บัตรสแกน QR เข้าสู่ระบบปฏิบัติงานส่วนตัว', 320, 126);
+
+          ctx.drawImage(img, 140, 210, 360, 360);
+
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 28px Kanit, "Noto Sans Thai", sans-serif';
+          ctx.fillText(selectedUser.fullName, 320, 625);
+          ctx.fillStyle = '#4338ca';
+          ctx.font = 'bold 20px monospace';
+          ctx.fillText(`@${selectedUser.username}  •  ${selectedUser.employeeCode || '-'}`, 320, 665);
+          ctx.fillStyle = '#475569';
+          ctx.font = '18px Kanit, "Noto Sans Thai", sans-serif';
+          ctx.fillText(`${selectedUser.departmentName} (${getRoleLabelThai(selectedUser.role)})`, 320, 704);
+          ctx.fillStyle = '#64748b';
+          ctx.font = '15px Kanit, "Noto Sans Thai", sans-serif';
+          ctx.fillText('สแกนด้วยกล้องมือถือหรือในหน้าเข้าสู่ระบบเพื่อใช้งานทันที', 320, 754);
+          setUserQrBadgeUrl(canvas.toDataURL('image/png'));
+        };
+        img.src = url;
+      })
       .catch((err) => console.error('Failed to generate Personal QR', err));
-  }, [personalLoginUrl]);
+    return () => {
+      active = false;
+    };
+  }, [personalLoginUrl, selectedUser.fullName, selectedUser.username, selectedUser.employeeCode, selectedUser.departmentName, selectedUser.role]);
 
   if (!isOpen) return null;
 
@@ -184,22 +295,22 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
 
   // Copy personal credentials card text
   const handleCopyCredentials = async () => {
-    const formattedText = `🔐 ข้อมูลเข้าใช้งานระบบ Smart Time Attendance (ความลับเฉพาะบุคคล)\n` +
+    const formattedText = `🔐 ข้อมูลเข้าใช้งานระบบ Smart Time Attendance (เฉพาะบุคคล)\n` +
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
       `👤 ชื่อ-นามสกุล: ${selectedUser.fullName}\n` +
       `🏢 ฝ่าย/สังกัด: ${selectedUser.departmentName}\n` +
       `💼 ตำแหน่ง: ${selectedUser.position || '-'}\n` +
       `🪪 รหัสพนักงาน: ${selectedUser.employeeCode}\n\n` +
+      `⚡ ลิงก์เข้าสู่ระบบทันที (แตะเพื่อเข้าใช้งานโดยตรง):\n${personalLoginUrl}\n\n` +
       `🆔 ชื่อผู้ใช้งาน (Username): ${selectedUser.username}\n` +
-      `🔑 รหัสผ่าน (Password): ${userPassword}\n\n` +
-      `🌐 ลิงก์เข้าใช้งานระบบ: ${personalLoginUrl}\n` +
-      `(คลิกลิงก์เพื่อเปิดหน้าลงเวลาและใส่ชื่อผู้ใช้ให้อัตโนมัติ สามารถใช้งานได้จากทุกเครื่องและอุปกรณ์ ทั้งมือถือและคอมพิวเตอร์)\n\n` +
-      `⚠️ คำเตือนความปลอดภัย: ข้อมูลนี้เป็นความลับเฉพาะตัวบุคคล กรุณาอย่าส่งต่อให้ผู้อื่น เพื่อความโปร่งใสและถูกต้องของข้อมูลการลงเวลาทำงาน\n` +
+      `🔑 รหัสผ่าน (Password): ${userPassword}\n` +
+      `(รองรับทั้งเข้าสู่ระบบด้วยลิงก์ด้านบน สแกน QR Code รหัสผ่าน Face ID และลายนิ้วมือ)\n` +
+      `⚠️ ข้อมูลนี้เป็นความลับเฉพาะบุคคล กรุณาอย่าส่งต่อให้ผู้อื่น\n` +
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`;
 
     await copyTextToClipboard(formattedText);
     setCopiedCredentials(true);
-    setShareSuccessToast(`คัดลอกข้อมูลและรหัสผ่านของ "${selectedUser.fullName}" เรียบร้อยแล้ว`);
+    setShareSuccessToast(`คัดลอกลิงก์ส่วนตัวและข้อมูลเข้าสู่ระบบของ "${selectedUser.fullName}" เรียบร้อยแล้ว`);
     setTimeout(() => {
       setCopiedCredentials(false);
       setShareSuccessToast(null);
@@ -210,7 +321,7 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
   const handleCopyPersonalLinkOnly = async () => {
     await copyTextToClipboard(personalLoginUrl);
     setCopiedUserOnly(true);
-    setShareSuccessToast('คัดลอกลิงก์ส่วนบุคคลพร้อมกรอกชื่อผู้ใช้อัตโนมัติแล้ว');
+    setShareSuccessToast(signedTokenUrl ? 'คัดลอกลิงก์เข้าสู่ระบบทันที (1-Tap) เรียบร้อยแล้ว' : 'คัดลอกลิงก์ส่วนบุคคลแล้ว');
     setTimeout(() => {
       setCopiedUserOnly(false);
       setShareSuccessToast(null);
@@ -553,19 +664,38 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
                 )}
 
                 {/* Personal Direct Link */}
-                <div className="bg-white/5 p-2.5 rounded-xl border border-white/10 text-[11px] text-slate-300 mb-3 flex items-center justify-between gap-2">
-                  <div className="truncate flex-1">
-                    <span className="text-slate-400 block text-[10px]">ลิงก์เข้าสู่ระบบเฉพาะบุคคล:</span>
-                    <span className="font-mono text-sky-300 truncate block">{personalLoginUrl}</span>
+                <div className="bg-white/5 p-2.5 rounded-xl border border-white/10 text-[11px] text-slate-300 mb-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="truncate flex-1">
+                      <span className="text-slate-400 block text-[10px]">
+                        {signedTokenUrl
+                          ? `ลิงก์เข้าสู่ระบบทันทีเฉพาะบุคคล (เวอร์ชัน v${tokenVersion}):`
+                          : loadingPersonalLink
+                          ? 'กำลังสร้างลิงก์เข้าสู่ระบบเฉพาะบุคคล...'
+                          : 'ลิงก์เข้าสู่ระบบเฉพาะบุคคล:'}
+                      </span>
+                      <span className="font-mono text-sky-300 truncate block">{personalLoginUrl}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyPersonalLinkOnly}
+                      className="p-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg transition shrink-0 cursor-pointer"
+                      title="คัดลอกลิงก์เข้าสู่ระบบ"
+                    >
+                      {copiedUserOnly ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleCopyPersonalLinkOnly}
-                    className="p-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg transition shrink-0 cursor-pointer"
-                    title="คัดลอกเฉพาะลิงก์"
-                  >
-                    {copiedUserOnly ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
+                  {(selectedUser.id === currentUser.id || canIssueForSelected) && (
+                    <button
+                      type="button"
+                      disabled={rotatingPersonalLink}
+                      onClick={() => void handleRotatePersonalLink()}
+                      className="text-[10px] font-semibold text-amber-300 hover:text-amber-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${rotatingPersonalLink ? 'animate-spin' : ''}`} />
+                      <span>{rotatingPersonalLink ? 'กำลังสร้างลิงก์ใหม่...' : 'รีเซ็ต/ออกลิงก์และ QR ใหม่ (ยกเลิกอันเดิม)'}</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Security Warning */}
@@ -594,10 +724,10 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
                 </div>
                 <div className="text-xs text-slate-600 text-center sm:text-left space-y-1">
                   <p className="font-bold text-slate-900">
-                    📱 QR Code สำหรับเปิดหน้าระบบของผู้ใช้รายนี้
+                    QR Code เข้าสู่ระบบทันทีของ {selectedUser.fullName}
                   </p>
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    เมื่อผู้ใช้งานสแกนด้วยกล้องมือถือ ระบบจะเปิดหน้าลงเวลาพร้อมกรอก Username <strong className="text-indigo-700">({selectedUser.username})</strong> ให้อัตโนมัติทันที
+                    สแกนด้วยกล้องมือถือหรือตัวสแกนในหน้าล็อกอิน เพื่อเข้าสู่ระบบบัญชี <strong className="text-indigo-700">@{selectedUser.username}</strong> ได้ทันที
                   </p>
                 </div>
               </div>
@@ -612,8 +742,8 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
                   {copiedCredentials ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                   <span>
                     {copiedCredentials
-                      ? 'คัดลอกข้อมูลพร้อมลิงก์เรียบร้อยแล้ว!'
-                      : 'คัดลอกรหัสผู้ใช้งาน + ชื่อ + ลิงก์ เพื่อส่งต่อใน LINE'}
+                      ? 'คัดลอกลิงก์และรหัสเรียบร้อยแล้ว!'
+                      : 'คัดลอกลิงก์เข้าสู่ระบบ + รหัส เพื่อส่งต่อใน LINE'}
                   </span>
                 </button>
 
@@ -627,14 +757,14 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
                     <span>ส่งต่อผ่านแอป (Share)</span>
                   </button>
 
-                  {userQrUrl && (
+                  {(userQrBadgeUrl || userQrUrl) && (
                     <a
-                      href={userQrUrl}
-                      download={`login-qr-${selectedUser.username}.png`}
+                      href={userQrBadgeUrl || userQrUrl}
+                      download={`smarttime-qr-card-${selectedUser.username}.png`}
                       className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 text-slate-600" />
-                      <span>บันทึก QR เฉพาะบุคคล</span>
+                      <span>ดาวน์โหลดบัตร QR ประจำตัว</span>
                     </a>
                   )}
                 </div>
