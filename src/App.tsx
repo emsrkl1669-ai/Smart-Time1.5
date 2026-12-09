@@ -308,7 +308,7 @@ export default function App() {
       }
     })();
 
-    loadAllData(false);
+    loadAllData(true);
 
     testFirestoreConnection().catch(() => {});
 
@@ -329,8 +329,8 @@ export default function App() {
       }
     };
 
-    // 60s lightweight sync metadata check (respects 5-min read cache)
-    const dbPollTimer = setInterval(pollSync, 60000);
+    // 15s lightweight in-memory server version check for cross-device sync
+    const dbPollTimer = setInterval(pollSync, 15000);
     const unsubscribeMutations = subscribeToLocalMutations(() => {
       loadAllData(true);
     });
@@ -349,7 +349,7 @@ export default function App() {
       }
 
       const nowMs = Date.now();
-      if (nowMs - lastFocusCheckMs < 30000) return;
+      if (nowMs - lastFocusCheckMs < 10000) return;
       lastFocusCheckMs = nowMs;
       pollSync();
     };
@@ -631,7 +631,10 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setAdminTab('attendance')}
+              onClick={() => {
+                setAdminTab('attendance');
+                void loadAllData(true);
+              }}
               className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                 adminTab === 'attendance'
                   ? 'bg-indigo-600 text-white shadow-xs'
@@ -640,6 +643,15 @@ export default function App() {
             >
               <ClipboardList className="w-4 h-4" />
               <span>{isManager ? 'รายการลงเวลาในแผนก' : 'รายการลงเวลาทั้งหมด'}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                  adminTab === 'attendance'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                }`}
+              >
+                {attendance.length}
+              </span>
             </button>
 
             <button
@@ -781,7 +793,12 @@ export default function App() {
                 requirePhoto={settings?.requirePhotoOnCheckIn !== false}
                 onAttendanceSuccess={handleAttendanceRecorded}
               />
-              <UserAttendanceHistory records={userAttendanceRecords} />
+              <UserAttendanceHistory
+                records={userAttendanceRecords}
+                allRecords={attendance}
+                canViewAll={true}
+                onOpenFullTable={() => setAdminTab('attendance')}
+              />
             </div>
           )}
 
@@ -792,7 +809,7 @@ export default function App() {
               users={users}
               workLocations={locations}
               isAdmin={isAdmin}
-              onRefresh={() => void loadAllData(true)}
+              onRefresh={() => loadAllData(true)}
             />
           )}
 

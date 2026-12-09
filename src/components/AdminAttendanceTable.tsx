@@ -54,7 +54,7 @@ interface AdminAttendanceTableProps {
   users?: User[];
   workLocations?: WorkLocation[];
   isAdmin?: boolean;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
 }
 
 export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
@@ -72,10 +72,12 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
   const [dateFilterMode, setDateFilterMode] = useState<'all' | 'today' | '7days' | '30days' | 'custom'>('all');
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
+  const [viewMode, setViewMode] = useState<'list' | 'paired'>('list');
 
   // Protection, Backup, Restore & Demo Cleanup States
   const [isCleaningDemo, setIsCleaningDemo] = useState(false);
   const [isBackingUp, setIsBackingUp] = useState(false);
+  const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [showRestoreModal, setShowRestoreModal] = useState(false);
   const [restoreJsonInput, setRestoreJsonInput] = useState('');
@@ -203,40 +205,123 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
   const sevenDaysAgo = getThaiDateOffsetStr(7);
   const thirtyDaysAgo = getThaiDateOffsetStr(30);
 
-  const filteredRecords = records.filter((rec) => {
-    // Search
-    const matchesSearch =
-      rec.userName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      rec.departmentName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      rec.locationName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (rec.note && rec.note.toLowerCase().includes(searchQuery.toLowerCase()));
+  const getRecordTimeMs = (rec: AttendanceRecord) =>
+    new Date(rec.timestamp || `${rec.date}T${rec.time || '00:00:00'}+07:00`).getTime() || 0;
 
-    // Role & Dept & Type
-    const normalizedRecRole = normalizeRole(rec.userRole);
-    const matchesRole =
-      filterRole === 'all'
-        ? true
-        : filterRole === 'ALL_ADMINS'
-        ? isAdminRole(normalizedRecRole)
-        : normalizedRecRole === filterRole;
-    const matchesDept = filterDept === 'all' || rec.departmentId === filterDept;
-    const matchesType = filterType === 'all' || rec.type === filterType;
+  const filteredRecords = records
+    .filter((rec) => {
+      const q = searchQuery.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        (rec.userName || '').toLowerCase().includes(q) ||
+        (rec.departmentName || '').toLowerCase().includes(q) ||
+        (rec.locationName || '').toLowerCase().includes(q) ||
+        (rec.address || '').toLowerCase().includes(q) ||
+        (rec.qrVerificationCode || '').toLowerCase().includes(q) ||
+        (rec.ipAddress || '').toLowerCase().includes(q) ||
+        (rec.note || '').toLowerCase().includes(q);
 
-    // Date
-    let matchesDate = true;
-    if (dateFilterMode === 'today') {
-      matchesDate = rec.date === todayStr;
-    } else if (dateFilterMode === '7days') {
-      matchesDate = rec.date >= sevenDaysAgo;
-    } else if (dateFilterMode === '30days') {
-      matchesDate = rec.date >= thirtyDaysAgo;
-    } else if (dateFilterMode === 'custom') {
-      if (customStartDate && rec.date < customStartDate) matchesDate = false;
-      if (customEndDate && rec.date > customEndDate) matchesDate = false;
+      // Role & Dept & Type
+      const normalizedRecRole = normalizeRole(rec.userRole);
+      const matchesRole =
+        filterRole === 'all'
+          ? true
+          : filterRole === 'ALL_ADMINS'
+          ? isAdminRole(normalizedRecRole)
+          : normalizedRecRole === filterRole;
+      const matchesDept = filterDept === 'all' || rec.departmentId === filterDept;
+      const matchesType = filterType === 'all' || rec.type === filterType;
+
+      // Date
+      let matchesDate = true;
+      if (dateFilterMode === 'today') {
+        matchesDate = rec.date === todayStr;
+      } else if (dateFilterMode === '7days') {
+        matchesDate = rec.date >= sevenDaysAgo;
+      } else if (dateFilterMode === '30days') {
+        matchesDate = rec.date >= thirtyDaysAgo;
+      } else if (dateFilterMode === 'custom') {
+        if (customStartDate && rec.date < customStartDate) matchesDate = false;
+        if (customEndDate && rec.date > customEndDate) matchesDate = false;
+      }
+
+      return matchesSearch && matchesRole && matchesDept && matchesType && matchesDate;
+    })
+    .sort((a, b) => getRecordTimeMs(b) - getRecordTimeMs(a));
+
+  const hasActiveFilters =
+    Boolean(searchQuery.trim()) ||
+    filterRole !== 'all' ||
+    filterDept !== 'all' ||
+    filterType !== 'all' ||
+    dateFilterMode !== 'all';
+
+  const resetAllFilters = () => {
+    setSearchQuery('');
+    setFilterRole('all');
+    setFilterDept('all');
+    setFilterType('all');
+    setDateFilterMode('all');
+    setCustomStartDate('');
+    setCustomEndDate('');
+  };
+
+  // Paired daily Check-In & Check-Out summary grouped by date + userId
+  const pairedDailyRows = (() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        date: string;
+        userId: string;
+        userName: string;
+        userRole: AttendanceRecord['userRole'];
+        departmentName: string;
+        checkIns: AttendanceRecord[];
+        checkOuts: AttendanceRecord[];
+      }
+    >();
+    for (const r of filteredRecords) {
+      const k = `${r.date || ''}::${r.userId || r.userName}`;
+      let group = map.get(k);
+      if (!group) {
+        group = {
+          key: k,
+          date: r.date || '-',
+          userId: r.userId,
+          userName: r.userName,
+          userRole: r.userRole,
+          departmentName: r.departmentName,
+          checkIns: [],
+          checkOuts: [],
+        };
+        map.set(k, group);
+      }
+      if (r.type === 'check_in') group.checkIns.push(r);
+      else group.checkOuts.push(r);
     }
-
-    return matchesSearch && matchesRole && matchesDept && matchesType && matchesDate;
-  });
+    return Array.from(map.values()).map((g) => {
+      const sortedIn = [...g.checkIns].sort((a, b) => getRecordTimeMs(a) - getRecordTimeMs(b));
+      const sortedOut = [...g.checkOuts].sort((a, b) => getRecordTimeMs(a) - getRecordTimeMs(b));
+      const firstIn = sortedIn[0];
+      const lastOut = sortedOut[sortedOut.length - 1];
+      let durationLabel = '-';
+      if (firstIn && lastOut) {
+        const diffMin = Math.round((getRecordTimeMs(lastOut) - getRecordTimeMs(firstIn)) / 60000);
+        if (diffMin >= 0) {
+          const hrs = Math.floor(diffMin / 60);
+          const mins = diffMin % 60;
+          durationLabel = hrs > 0 ? `${hrs} ชม. ${mins} นาที` : `${mins} นาที`;
+        }
+      }
+      return {
+        ...g,
+        firstIn,
+        lastOut,
+        durationLabel,
+      };
+    });
+  })();
 
   const handleDelete = (record: AttendanceRecord) => {
     setConfirmAction({ type: 'delete', record });
@@ -511,6 +596,28 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
     }
   };
 
+  const handleSyncAllDevices = async () => {
+    setIsSyncingAll(true);
+    try {
+      if (isOnline()) {
+        await api.syncOfflineData().catch(() => {});
+      }
+      await Promise.resolve(onRefresh());
+      setFeedbackToast({
+        type: 'success',
+        message: `ดึงและรวบรวมข้อมูลการลงเวลาล่าสุดจากทุกเครื่องเรียบร้อยแล้ว (${records.length} รายการ)`,
+      });
+      setTimeout(() => setFeedbackToast(null), 4500);
+    } catch (err: any) {
+      setFeedbackToast({
+        type: 'error',
+        message: err?.message || 'ดึงข้อมูลล่าสุดไม่สำเร็จ',
+      });
+    } finally {
+      setIsSyncingAll(false);
+    }
+  };
+
   // KPI calculations across Past / Present / Future and Employees, Admins, Managers, Volunteers
   const totalCount = records.length;
   const pastCount = records.filter((r) => r.date < todayStr).length;
@@ -634,6 +741,17 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
           >
             <Trash2 className="w-3.5 h-3.5 text-rose-600" />
             {isCleaningDemo ? 'กำลังล้าง...' : 'ลบตัวอย่างออก'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSyncAllDevices}
+            disabled={isSyncingAll}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white shadow-xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            title="ดึงข้อมูลการลงเวลาล่าสุดของพนักงานทุกคนจากทุกเครื่องมารวมในตารางเดียว"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isSyncingAll ? 'animate-spin' : ''}`} />
+            {isSyncingAll ? 'กำลังรวมข้อมูล...' : 'ดึงข้อมูลจากทุกเครื่อง'}
           </button>
 
           <button
@@ -884,7 +1002,114 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
         </select>
       </div>
 
+      {/* View Mode Switcher & Filter Reset */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              viewMode === 'list' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            รายการเข้า-ออกทั้งหมด ({filteredRecords.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('paired')}
+            className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              viewMode === 'paired' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            สรุปคู่เวลาเข้า-ออกรายวัน ({pairedDailyRows.length})
+          </button>
+        </div>
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetAllFilters}
+            className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold transition cursor-pointer"
+          >
+            แสดงทั้งหมด (ล้างตัวกรอง)
+          </button>
+        )}
+      </div>
+
       {/* Table */}
+      {viewMode === 'paired' ? (
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-100 text-slate-600 font-semibold border-b border-slate-200">
+                <th className="py-3 px-3">วันที่</th>
+                <th className="py-3 px-3">ผู้ลงเวลา / บทบาท</th>
+                <th className="py-3 px-3">แผนก / สังกัด</th>
+                <th className="py-3 px-3">เวลาเข้างาน (Check-In)</th>
+                <th className="py-3 px-3">เวลาออกงาน (Check-Out)</th>
+                <th className="py-3 px-3">ระยะเวลา</th>
+                <th className="py-3 px-3 text-center">จำนวนครั้ง</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {pairedDailyRows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                    ไม่พบรายการลงเวลาเข้า-ออกตามเงื่อนไขที่กำหนด
+                  </td>
+                </tr>
+              ) : (
+                pairedDailyRows.map((row) => (
+                  <tr key={row.key} className="hover:bg-slate-50/80 transition">
+                    <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                      {row.date}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-semibold text-slate-900">{row.userName}</div>
+                      <div className="text-[10px] text-slate-500">{getRoleLabelThai(row.userRole)}</div>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-700 font-medium">{row.departmentName}</td>
+                    <td className="py-2.5 px-3">
+                      {row.firstIn ? (
+                        <div className="space-y-0.5">
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-block">
+                            {row.firstIn.time} น.
+                          </span>
+                          <div className="text-[10px] text-slate-500 truncate max-w-[200px]">
+                            {row.firstIn.locationName}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">ยังไม่บันทึกเข้างาน</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {row.lastOut ? (
+                        <div className="space-y-0.5">
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 inline-block">
+                            {row.lastOut.time} น.
+                          </span>
+                          <div className="text-[10px] text-slate-500 truncate max-w-[200px]">
+                            {row.lastOut.locationName}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">ยังไม่บันทึกออกงาน</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-semibold text-indigo-700 whitespace-nowrap">
+                      {row.durationLabel}
+                    </td>
+                    <td className="py-2.5 px-3 text-center text-[11px] text-slate-600 whitespace-nowrap">
+                      เข้า {row.checkIns.length} / ออก {row.checkOuts.length}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
       <div className="overflow-x-auto rounded-xl border border-slate-200">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
@@ -1128,6 +1353,7 @@ export const AdminAttendanceTable: React.FC<AdminAttendanceTableProps> = ({
           </tbody>
         </table>
       </div>
+      )}
 
       {/* Modal: Wide-Angle Crisp Photo Viewer + Direct Download */}
       {selectedPhotoRecord && (

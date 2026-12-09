@@ -1,19 +1,77 @@
-import React, { useState } from 'react';
-import { AttendanceRecord } from '../types';
-import { Clock, MapPin, Calendar, ExternalLink, X, Image as ImageIcon, WifiOff, Download } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AttendanceRecord, getRoleLabelThai } from '../types';
+import {
+  Clock,
+  MapPin,
+  Calendar,
+  ExternalLink,
+  X,
+  Image as ImageIcon,
+  WifiOff,
+  Download,
+  Search,
+  QrCode,
+  ClipboardList,
+} from 'lucide-react';
 import { triggerBrowserDownload } from '../utils/export';
 
 interface UserAttendanceHistoryProps {
   records: AttendanceRecord[];
+  allRecords?: AttendanceRecord[];
+  canViewAll?: boolean;
+  onOpenFullTable?: () => void;
 }
 
-export const UserAttendanceHistory: React.FC<UserAttendanceHistoryProps> = ({ records }) => {
+export const UserAttendanceHistory: React.FC<UserAttendanceHistoryProps> = ({
+  records,
+  allRecords,
+  canViewAll = false,
+  onOpenFullTable,
+}) => {
+  const [scope, setScope] = useState<'all' | 'mine'>(canViewAll ? 'all' : 'mine');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'check_in' | 'check_out'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedPhotoRecord, setSelectedPhotoRecord] = useState<AttendanceRecord | null>(null);
   const [selectedLocation, setSelectedLocation] = useState<{
     lat: number;
     lng: number;
     name: string;
   } | null>(null);
+
+  const sourceRecords = useMemo(() => {
+    const base = canViewAll && scope === 'all' && Array.isArray(allRecords) ? allRecords : records;
+    const getMs = (r: AttendanceRecord) =>
+      new Date(r.timestamp || `${r.date}T${r.time || '00:00:00'}+07:00`).getTime() || 0;
+    return [...base].sort((a, b) => getMs(b) - getMs(a));
+  }, [records, allRecords, canViewAll, scope]);
+
+  const checkInCount = useMemo(
+    () => sourceRecords.filter((r) => r.type === 'check_in').length,
+    [sourceRecords]
+  );
+  const checkOutCount = useMemo(
+    () => sourceRecords.filter((r) => r.type === 'check_out').length,
+    [sourceRecords]
+  );
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sourceRecords.filter((r) => {
+      if (typeFilter !== 'all' && r.type !== typeFilter) return false;
+      if (q) {
+        const hit =
+          (r.userName || '').toLowerCase().includes(q) ||
+          (r.departmentName || '').toLowerCase().includes(q) ||
+          (r.locationName || '').toLowerCase().includes(q) ||
+          (r.address || '').toLowerCase().includes(q) ||
+          (r.date || '').toLowerCase().includes(q) ||
+          (r.qrVerificationCode || '').toLowerCase().includes(q) ||
+          (r.note || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [sourceRecords, typeFilter, searchQuery]);
 
   const handleDownloadPhoto = (rec: AttendanceRecord) => {
     if (!rec.photo) return;
@@ -25,34 +83,125 @@ export const UserAttendanceHistory: React.FC<UserAttendanceHistoryProps> = ({ re
   };
 
   return (
-    <div className="bg-white rounded-3xl border border-slate-200/90 p-3.5 sm:p-6 shadow-xs w-full min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+    <div className="bg-white rounded-3xl border border-slate-200/90 p-3.5 sm:p-6 shadow-xs w-full min-w-0 space-y-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h3 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2">
-            <Clock className="w-5 h-5 text-indigo-600" /> ประวัติการลงเวลาของฉัน
+            <Clock className="w-5 h-5 text-indigo-600 shrink-0" />
+            <span>
+              {canViewAll && scope === 'all'
+                ? 'รายการลงเวลาเข้า-ออกทั้งหมดทุกคน'
+                : 'ประวัติการลงเวลาเข้า-ออกทั้งหมดของฉัน'}
+            </span>
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            บันทึกการเข้าและออกงานล่าสุด ({records.length} รายการ)
+            แสดงทั้งหมด {filteredRecords.length} จาก {sourceRecords.length} รายการ (เข้างาน {checkInCount} • ออกงาน {checkOutCount} ครั้ง)
           </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {canViewAll && Array.isArray(allRecords) && (
+            <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setScope('all')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  scope === 'all' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                ทั้งหมดทุกคน ({allRecords.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setScope('mine')}
+                className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  scope === 'mine' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                ของฉัน ({records.length})
+              </button>
+            </div>
+          )}
+
+          {onOpenFullTable && (
+            <button
+              type="button"
+              onClick={onOpenFullTable}
+              className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>เปิดตารางจัดการทั้งหมด</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {records.length === 0 ? (
+      {/* Filters & Search */}
+      {sourceRecords.length > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold self-start">
+            <button
+              type="button"
+              onClick={() => setTypeFilter('all')}
+              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                typeFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+              }`}
+            >
+              ทั้งหมด ({sourceRecords.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTypeFilter('check_in')}
+              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                typeFilter === 'check_in' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-600'
+              }`}
+            >
+              🟢 เข้างาน ({checkInCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTypeFilter('check_out')}
+              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                typeFilter === 'check_out' ? 'bg-white text-rose-700 shadow-2xs' : 'text-slate-600'
+              }`}
+            >
+              🔴 ออกงาน ({checkOutCount})
+            </button>
+          </div>
+
+          <div className="relative sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ค้นหาชื่อ, วันที่, สถานที่..."
+              className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+        </div>
+      )}
+
+      {sourceRecords.length === 0 ? (
         <div className="text-center py-12 text-slate-400 bg-slate-50/60 rounded-2xl border border-dashed border-slate-200">
           <Calendar className="w-8 h-8 text-slate-300 mx-auto mb-2" />
           <p className="text-xs sm:text-sm font-medium text-slate-500">ยังไม่มีประวัติการลงเวลาในระบบ</p>
           <p className="text-xs text-slate-400 mt-1">กดลงเวลาเข้างานหรือออกงานด้านบนเพื่อเริ่มต้น</p>
         </div>
+      ) : filteredRecords.length === 0 ? (
+        <div className="text-center py-10 text-slate-400 bg-slate-50/60 rounded-2xl border border-dashed border-slate-200 text-xs">
+          ไม่พบรายการลงเวลาเข้า-ออกตามเงื่อนไขที่ค้นหา
+        </div>
       ) : (
         <div className="space-y-3">
-          {records.map((rec) => {
+          {filteredRecords.map((rec) => {
             const isCheckIn = rec.type === 'check_in';
             return (
               <div
                 key={rec.id}
                 className="p-3.5 sm:p-4 rounded-2xl border border-slate-100 hover:border-slate-200 bg-slate-50/40 hover:bg-white transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
               >
-                <div className="flex items-start sm:items-center gap-3">
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
                   {/* Photo Thumbnail */}
                   {rec.photo ? (
                     <button
@@ -71,7 +220,7 @@ export const UserAttendanceHistory: React.FC<UserAttendanceHistoryProps> = ({ re
                   )}
 
                   {/* Details */}
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span
                         className={`text-xs px-2.5 py-0.5 rounded-full font-bold inline-flex items-center gap-1 ${
@@ -83,7 +232,15 @@ export const UserAttendanceHistory: React.FC<UserAttendanceHistoryProps> = ({ re
                         {isCheckIn ? '🟢 เข้างาน' : '🔴 ออกงาน'}
                       </span>
 
-                      <span className="text-xs font-semibold text-slate-800">
+                      <span className="text-xs font-bold text-slate-900 truncate">
+                        {rec.userName}
+                      </span>
+
+                      <span className="text-[10px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                        {getRoleLabelThai(rec.userRole)} • {rec.departmentName}
+                      </span>
+
+                      <span className="text-xs font-semibold text-slate-800 font-mono">
                         {rec.date} • {rec.time} น.
                       </span>
 
@@ -96,14 +253,22 @@ export const UserAttendanceHistory: React.FC<UserAttendanceHistoryProps> = ({ re
 
                     <p className="text-xs text-slate-600 mt-1 flex items-center gap-1 line-clamp-1">
                       <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      {rec.locationName}
+                      <span>{rec.address || rec.locationName}</span>
                     </p>
 
-                    {rec.note && (
-                      <p className="text-[11px] text-slate-500 mt-1 bg-white/80 px-2 py-0.5 rounded border border-slate-200/60 inline-block">
-                        📝 {rec.note}
-                      </p>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2 mt-1">
+                      {rec.qrVerificationCode && (
+                        <span className="text-[10px] font-mono bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded inline-flex items-center gap-1">
+                          <QrCode className="w-2.5 h-2.5" />
+                          {rec.qrVerificationCode}
+                        </span>
+                      )}
+                      {rec.note && (
+                        <span className="text-[11px] text-slate-500 bg-white/80 px-2 py-0.5 rounded border border-slate-200/60">
+                          📝 {rec.note}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -115,10 +280,10 @@ export const UserAttendanceHistory: React.FC<UserAttendanceHistoryProps> = ({ re
                       setSelectedLocation({
                         lat: rec.latitude,
                         lng: rec.longitude,
-                        name: rec.locationName,
+                        name: rec.address || rec.locationName,
                       })
                     }
-                    className="text-xs px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1 transition"
+                    className="text-xs px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1 transition cursor-pointer"
                   >
                     <MapPin className="w-3.5 h-3.5 text-sky-600" />
                     <span>แผนที่</span>

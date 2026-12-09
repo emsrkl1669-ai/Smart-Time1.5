@@ -990,6 +990,79 @@ async function syncFromFirestoreIfNewer(force = false): Promise<void> {
   }
 }
 
+let lastForcedAttendancePullMs = 0;
+let inFlightAttendancePull: Promise<boolean> | null = null;
+
+async function pullRecentAttendanceFromFirestore(force = false): Promise<boolean> {
+  if (!firestoreDb || isFirestoreQuotaActive() || serverFirestoreStats.permissionDenied) return false;
+  if (inFlightAttendancePull) return inFlightAttendancePull;
+  const now = Date.now();
+  if (!force && now - lastForcedAttendancePullMs < 15000) return false;
+  if (force && now - lastForcedAttendancePullMs < 6000) return false;
+  lastForcedAttendancePullMs = now;
+
+  inFlightAttendancePull = (async () => {
+    try {
+      const attSnap = await Promise.race([
+        getDocs(
+          query(
+            collection(firestoreDb!, 'attendance'),
+            where('timestamp', '!=', ''),
+            orderBy('timestamp', 'desc'),
+            limit(150)
+          )
+        ),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+      ]);
+      if (!attSnap) return false;
+      serverFirestoreStats.reads += Math.max(1, attSnap.size);
+      const cloudRecords: AttendanceRecord[] = [];
+      attSnap.forEach((d) => cloudRecords.push(d.data() as AttendanceRecord));
+      if (cloudRecords.length === 0) return false;
+
+      const tombstones = normalizeTombstones(db.deletedIds);
+      const res = mergeEntitiesById<AttendanceRecord>(
+        db.attendance,
+        cloudRecords,
+        tombstones.attendance,
+        (local, cloud) => ({
+          ...local,
+          ...cloud,
+          userRole: normalizeRole(cloud.userRole || local.userRole),
+          photo: cloud.photo && cloud.photo.length > 0 ? cloud.photo : local.photo,
+        })
+      );
+      if (res.changed) {
+        res.merged.sort((a, b) => {
+          const ta = new Date(a.timestamp || `${a.date}T${a.time || '00:00:00'}+07:00`).getTime() || 0;
+          const tb = new Date(b.timestamp || `${b.date}T${b.time || '00:00:00'}+07:00`).getTime() || 0;
+          return tb - ta;
+        });
+        db.attendance = res.merged.map((r) => ({
+          ...r,
+          userRole: normalizeRole(r.userRole),
+        }));
+        saveDatabase(db);
+        rewriteAttendanceArchive(db.attendance);
+        dbVersion = Date.now();
+        return true;
+      }
+      return false;
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        noteFirestoreQuotaHit('attendance pull', err);
+      }
+      return false;
+    }
+  })();
+
+  try {
+    return await inFlightAttendancePull;
+  } finally {
+    inFlightAttendancePull = null;
+  }
+}
+
 interface AdminJournalEntry {
   entity: 'user' | 'location' | 'department' | 'settings';
   op: 'create' | 'update' | 'delete' | 'reset_password';
@@ -2681,8 +2754,12 @@ async function startServer() {
   });
 
   // 1.0 Real-Time Instant Sync-Check (triggers throttled non-blocking cloud meta check without gRPC Listen streams)
-  app.get('/api/sync-check', requireAuth, (req: Request, res: Response) => {
-    syncFromFirestoreIfNewer().catch(() => {});
+  app.get('/api/sync-check', requireAuth, async (req: Request, res: Response) => {
+    if (req.query.force === '1') {
+      await syncFromFirestoreIfNewer(true).catch(() => {});
+    } else {
+      syncFromFirestoreIfNewer().catch(() => {});
+    }
     res.json({
       version: dbVersion,
       lastModified: lastBackupTimestamp,
@@ -6216,8 +6293,15 @@ async function startServer() {
   });
 
   // 5. Attendance Management: Check-In / Check-Out
-  app.get('/api/attendance', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    const { userId, departmentId, role, type, startDate, endDate } = req.query;
+  app.get('/api/attendance', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const { userId, departmentId, role, type, startDate, endDate, sync } = req.query;
+
+    if (sync === '1' && (isAdminRole(req.authUser?.role) || isManagerRole(req.authUser?.role))) {
+      await Promise.all([
+        syncFromFirestoreIfNewer(true).catch(() => {}),
+        pullRecentAttendanceFromFirestore(true).catch(() => false),
+      ]);
+    }
 
     let results = [...db.attendance];
 
@@ -6254,8 +6338,12 @@ async function startServer() {
       results = results.filter((r) => r.date <= String(endDate));
     }
 
-    // Sort descending by timestamp
-    results.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    // Sort descending by timestamp (fallback to date + time)
+    results.sort((a, b) => {
+      const ta = new Date(a.timestamp || `${a.date}T${a.time || '00:00:00'}+07:00`).getTime() || 0;
+      const tb = new Date(b.timestamp || `${b.date}T${b.time || '00:00:00'}+07:00`).getTime() || 0;
+      return tb - ta;
+    });
 
     res.json(results);
   });
@@ -6310,12 +6398,13 @@ async function startServer() {
         clientRecordId,
       } = req.body;
 
-      if (!userId || !type) {
+      const effectiveUserId = String(userId || req.authUser?.id || '').trim();
+      if (!effectiveUserId || !type) {
         res.status(400).json({ error: 'ข้อมูลไม่ครบถ้วน (userId หรือ type หายไป)' });
         return;
       }
 
-      if (!isAdminRole(req.authUser?.role) && String(userId) !== req.authUser?.id) {
+      if (!isAdminRole(req.authUser?.role) && effectiveUserId !== req.authUser?.id) {
         res.status(403).json({ error: 'ท่านไม่มีสิทธิ์เข้าถึงข้อมูลนี้', code: 'FORBIDDEN' });
         return;
       }
@@ -6337,14 +6426,14 @@ async function startServer() {
         }
       }
 
-      let user = db.users.find((u) => u.id === userId);
+      let user = db.users.find((u) => u.id === effectiveUserId);
       if (!user && userSnapshot?.username) {
         const snapUname = normalizeIdentifierText(userSnapshot.username).toLowerCase();
         user = db.users.find((u) => normalizeIdentifierText(u.username).toLowerCase() === snapUname);
       }
       if (!user && firestoreDb && !isFirestoreQuotaActive()) {
         try {
-          const userSnap = await getDoc(doc(firestoreDb, 'users', String(userId)));
+          const userSnap = await getDoc(doc(firestoreDb, 'users', effectiveUserId));
           if (userSnap.exists()) {
             user = userSnap.data() as User;
             if (!db.users.some((u) => u.id === user!.id)) {
@@ -6359,8 +6448,8 @@ async function startServer() {
       }
       if (!user && userSnapshot && userSnapshot.fullName) {
         user = {
-          id: String(userId),
-          username: String(userSnapshot.username || userId),
+          id: effectiveUserId,
+          username: String(userSnapshot.username || effectiveUserId),
           fullName: String(userSnapshot.fullName),
           role: userSnapshot.role || 'employee',
           departmentId: userSnapshot.departmentId || 'dep_general',

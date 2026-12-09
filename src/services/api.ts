@@ -1013,6 +1013,9 @@ export const api = {
           if (params?.type) qs.append('type', params.type);
           if (params?.startDate) qs.append('startDate', params.startDate);
           if (params?.endDate) qs.append('endDate', params.endDate);
+          if (params?.forceRefresh && cur && (isAdminRole(cur.role) || isManagerRole(cur.role))) {
+            qs.append('sync', '1');
+          }
 
           const rows = await callBackendJson<AttendanceRecord[]>(
             `/api/attendance?${qs.toString()}`,

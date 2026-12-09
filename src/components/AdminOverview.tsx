@@ -12,7 +12,8 @@ import {
   normalizeRole,
   getRoleLabelThai,
 } from '../types';
-import { getThaiDateOffsetStr, getThaiDateTime } from '../utils/thaiTime';
+import { getThaiDateTime } from '../utils/thaiTime';
+import { DashboardAnalytics } from './DashboardAnalytics';
 import {
   Users,
   Building2,
@@ -26,7 +27,6 @@ import {
   UserCheck,
   UserPlus,
   ExternalLink,
-  BarChart3,
   ShieldCheck,
   Laptop,
   Search,
@@ -51,24 +51,6 @@ interface AdminOverviewProps {
   ) => void;
 }
 
-function summarizeEarliestUserDays(checkInRecs: AttendanceRecord[], standardCheckIn: string) {
-  const earliestByUserDay = new Map<string, AttendanceRecord>();
-  for (const r of checkInRecs) {
-    if (r.type !== 'check_in' || !r.date || !r.userId) continue;
-    const key = `${r.date}::${r.userId}`;
-    const existing = earliestByUserDay.get(key);
-    if (!existing || (r.time || '99:99:99') < (existing.time || '99:99:99')) {
-      earliestByUserDay.set(key, r);
-    }
-  }
-  const uniqueEntries = Array.from(earliestByUserDay.values());
-  return {
-    employee: uniqueEntries.filter((r) => isEmployeeRole(r.userRole)).length,
-    volunteer: uniqueEntries.filter((r) => isVolunteerRole(r.userRole)).length,
-    late: uniqueEntries.filter((r) => (r.time || '').slice(0, 5) > standardCheckIn).length,
-  };
-}
-
 export const AdminOverview: React.FC<AdminOverviewProps> = ({
   users,
   departments,
@@ -84,7 +66,6 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   const standardCheckIn = settings?.standardCheckInTime || '08:30';
   const standardCheckOut = settings?.standardCheckOutTime || '17:30';
 
-  const [chartPeriod, setChartPeriod] = useState<'daily' | 'monthly' | 'yearly'>('daily');
   const [checkInFeedFilter, setCheckInFeedFilter] = useState<'all' | 'today' | 'check_in' | 'check_out'>('all');
   const [checkInFeedSearch, setCheckInFeedSearch] = useState('');
   const [userOverviewSearch, setUserOverviewSearch] = useState('');
@@ -148,8 +129,10 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   // Latest check-in / check-out records sorted descending for immediate Admin visibility
   const sortedAttendanceFeed = useMemo(() => {
     const q = checkInFeedSearch.trim().toLowerCase();
+    const getMs = (r: AttendanceRecord) =>
+      new Date(r.timestamp || `${r.date}T${r.time || '00:00:00'}+07:00`).getTime() || 0;
     return [...records]
-      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .sort((a, b) => getMs(b) - getMs(a))
       .filter((r) => {
         if (checkInFeedFilter === 'today' && r.date !== todayStr) return false;
         if (checkInFeedFilter === 'check_in' && r.type !== 'check_in') return false;
@@ -159,6 +142,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
             (r.userName || '').toLowerCase().includes(q) ||
             (r.departmentName || '').toLowerCase().includes(q) ||
             (r.locationName || '').toLowerCase().includes(q) ||
+            (r.address || '').toLowerCase().includes(q) ||
+            (r.qrVerificationCode || '').toLowerCase().includes(q) ||
             (r.note || '').toLowerCase().includes(q);
           if (!hit) return false;
         }
@@ -166,15 +151,33 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
       });
   }, [records, checkInFeedFilter, checkInFeedSearch, todayStr]);
 
-  // Map userId -> today's latest check-in / attendance record
-  const latestRecordByUserMap = useMemo(() => {
-    const map = new Map<string, AttendanceRecord>();
-    const sorted = [...records].sort(
-      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-    );
+  // Map userId -> latest check-in, latest check-out, and total counts
+  const userAttendanceSummaryMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        latestCheckIn?: AttendanceRecord;
+        latestCheckOut?: AttendanceRecord;
+        checkInCount: number;
+        checkOutCount: number;
+      }
+    >();
+    const getMs = (r: AttendanceRecord) =>
+      new Date(r.timestamp || `${r.date}T${r.time || '00:00:00'}+07:00`).getTime() || 0;
+    const sorted = [...records].sort((a, b) => getMs(b) - getMs(a));
     for (const r of sorted) {
-      if (r.userId && !map.has(r.userId)) {
-        map.set(r.userId, r);
+      if (!r.userId) continue;
+      let entry = map.get(r.userId);
+      if (!entry) {
+        entry = { checkInCount: 0, checkOutCount: 0 };
+        map.set(r.userId, entry);
+      }
+      if (r.type === 'check_in') {
+        entry.checkInCount += 1;
+        if (!entry.latestCheckIn) entry.latestCheckIn = r;
+      } else if (r.type === 'check_out') {
+        entry.checkOutCount += 1;
+        if (!entry.latestCheckOut) entry.latestCheckOut = r;
       }
     }
     return map;
@@ -216,62 +219,6 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   const activeMapRec = selectedMapRec || latestLocationsByUser[0] || null;
   const mapLat = activeMapRec?.latitude || 13.5781067;
   const mapLon = activeMapRec?.longitude || 100.594069;
-
-  // Chart data: Daily (last 7 days), Monthly (last 12 months), Yearly (last 5 years)
-  // Deduplicates by earliest check-in per user per day so multi-scan days never inflate late counts
-  const chartData = useMemo(() => {
-    if (chartPeriod === 'daily') {
-      const items: { label: string; key: string; employee: number; volunteer: number; late: number }[] = [];
-      for (let offset = 6; offset >= 0; offset--) {
-        const dStr = getThaiDateOffsetStr(offset);
-        const dayRecs = records.filter((r) => r.date === dStr && r.type === 'check_in');
-        const summary = summarizeEarliestUserDays(dayRecs, standardCheckIn);
-        items.push({
-          key: dStr,
-          label: dStr.slice(5), // MM-DD
-          ...summary,
-        });
-      }
-      return items;
-    }
-
-    if (chartPeriod === 'monthly') {
-      const [curYear, curMonth] = todayStr.split('-').map(Number);
-      const items: { label: string; key: string; employee: number; volunteer: number; late: number }[] = [];
-      const thaiMonths = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
-      for (let i = 11; i >= 0; i--) {
-        const d = new Date(Date.UTC(curYear, curMonth - 1 - i, 1));
-        const y = d.getUTCFullYear();
-        const m = d.getUTCMonth() + 1;
-        const ym = `${y}-${String(m).padStart(2, '0')}`;
-        const mRecs = records.filter((r) => (r.date || '').startsWith(ym) && r.type === 'check_in');
-        const summary = summarizeEarliestUserDays(mRecs, standardCheckIn);
-        items.push({
-          key: ym,
-          label: `${thaiMonths[m - 1]} ${String(y + 543).slice(-2)}`,
-          ...summary,
-        });
-      }
-      return items;
-    }
-
-    // Yearly (last 5 years)
-    const curYear = Number(todayStr.slice(0, 4)) || 2026;
-    const items: { label: string; key: string; employee: number; volunteer: number; late: number }[] = [];
-    for (let y = curYear - 4; y <= curYear; y++) {
-      const yStr = String(y);
-      const yRecs = records.filter((r) => (r.date || '').startsWith(yStr) && r.type === 'check_in');
-      const summary = summarizeEarliestUserDays(yRecs, standardCheckIn);
-      items.push({
-        key: yStr,
-        label: `พ.ศ. ${y + 543}`,
-        ...summary,
-      });
-    }
-    return items;
-  }, [records, chartPeriod, todayStr, standardCheckIn]);
-
-  const maxChartTotal = Math.max(1, ...chartData.map((d) => d.employee + d.volunteer));
 
   return (
     <div className="space-y-4 sm:space-y-6 w-full min-w-0">
@@ -433,97 +380,13 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
         </div>
       </div>
 
-      {/* Charts Section: Daily / Monthly / Yearly */}
-      <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="font-bold text-slate-900 text-sm sm:text-base flex items-center gap-2">
-              <BarChart3 className="w-5 h-5 text-indigo-600" /> สถิติการลงเวลาเข้างาน
-            </h3>
-            <p className="text-xs text-slate-500">
-              เปรียบเทียบจำนวนการลงเวลาของพนักงาน อาสาสมัคร และสถิติมาสาย ({chartPeriod === 'daily' ? '7 วันล่าสุด' : chartPeriod === 'monthly' ? '12 เดือนล่าสุด' : '5 ปีล่าสุด'})
-            </p>
-          </div>
-          <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 text-xs font-semibold self-start">
-            <button
-              type="button"
-              onClick={() => setChartPeriod('daily')}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                chartPeriod === 'daily' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              กราฟรายวัน
-            </button>
-            <button
-              type="button"
-              onClick={() => setChartPeriod('monthly')}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                chartPeriod === 'monthly' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              กราฟรายเดือน
-            </button>
-            <button
-              type="button"
-              onClick={() => setChartPeriod('yearly')}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                chartPeriod === 'yearly' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              กราฟรายปี
-            </button>
-          </div>
-        </div>
-
-        {/* Legend */}
-        <div className="flex flex-wrap items-center gap-4 text-[11px] font-semibold">
-          <span className="flex items-center gap-1.5 text-slate-700">
-            <span className="w-3 h-3 rounded bg-indigo-500 inline-block" /> พนักงาน
-          </span>
-          <span className="flex items-center gap-1.5 text-slate-700">
-            <span className="w-3 h-3 rounded bg-emerald-500 inline-block" /> อาสาสมัคร
-          </span>
-          <span className="flex items-center gap-1.5 text-amber-700">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" /> มาสาย (หลัง {standardCheckIn} น.)
-          </span>
-        </div>
-
-        {/* Responsive Bar Chart */}
-        <div className="overflow-x-auto pb-2">
-          <div className="min-w-[460px] h-52 flex items-end gap-2 sm:gap-3 pt-6 px-2 border-b border-slate-200">
-            {chartData.map((d) => {
-              const total = d.employee + d.volunteer;
-              const empPct = Math.round((d.employee / maxChartTotal) * 100);
-              const volPct = Math.round((d.volunteer / maxChartTotal) * 100);
-              return (
-                <div key={d.key} className="flex-1 flex flex-col items-center gap-1.5 group">
-                  <div className="text-[10px] font-bold text-slate-700">
-                    {total > 0 ? total : ''}
-                    {d.late > 0 && <span className="text-amber-600 ml-1">({d.late}สาย)</span>}
-                  </div>
-                  <div className="w-full max-w-[42px] h-36 flex flex-col justify-end bg-slate-50 rounded-t-lg overflow-hidden border border-slate-100">
-                    {d.volunteer > 0 && (
-                      <div
-                        style={{ height: `${Math.max(4, volPct)}%` }}
-                        className="w-full bg-emerald-500 transition-all"
-                        title={`อาสาสมัคร: ${d.volunteer}`}
-                      />
-                    )}
-                    {d.employee > 0 && (
-                      <div
-                        style={{ height: `${Math.max(4, empPct)}%` }}
-                        className="w-full bg-indigo-500 transition-all"
-                        title={`พนักงาน: ${d.employee}`}
-                      />
-                    )}
-                  </div>
-                  <span className="text-[10px] font-semibold text-slate-600 whitespace-nowrap">{d.label}</span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
+      {/* Dashboard Analytics Section (Recharts) */}
+      <DashboardAnalytics
+        users={users}
+        departments={departments}
+        records={records}
+        standardCheckIn={standardCheckIn}
+      />
 
       {/* Live Latest Positions Map */}
       <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-4">
@@ -715,7 +578,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 max-h-[380px] overflow-y-auto">
+        <div className="overflow-x-auto rounded-2xl border border-slate-200 max-h-[480px] overflow-y-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 sticky top-0 z-10">
               <tr>
@@ -734,7 +597,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                   </td>
                 </tr>
               ) : (
-                sortedAttendanceFeed.slice(0, 50).map((r) => {
+                sortedAttendanceFeed.map((r) => {
                   const isCheckIn = r.type === 'check_in';
                   return (
                     <tr key={r.id} className="hover:bg-slate-50/80 transition">
@@ -886,7 +749,9 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                 </tr>
               ) : (
                 filteredOverviewUsers.map((u) => {
-                  const latestAtt = latestRecordByUserMap.get(u.id);
+                  const attSummary = userAttendanceSummaryMap.get(u.id);
+                  const latestIn = attSummary?.latestCheckIn;
+                  const latestOut = attSummary?.latestCheckOut;
                   const docsCount = Array.isArray(u.documents) ? u.documents.length : 0;
                   const roleNorm = normalizeRole(u.role, u.position);
                   return (
@@ -955,18 +820,25 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
-                        {latestAtt ? (
-                          <div className="space-y-0.5">
-                            <span
-                              className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                latestAtt.type === 'check_in'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-rose-100 text-rose-800'
-                              }`}
-                            >
-                              {latestAtt.type === 'check_in' ? 'เข้างาน' : 'ออกงาน'} • {latestAtt.date} {latestAtt.time}
-                            </span>
-                            <div className="text-[10px] text-slate-500 truncate max-w-[170px]">{latestAtt.locationName}</div>
+                        {latestIn || latestOut ? (
+                          <div className="space-y-1">
+                            {latestIn && (
+                              <div>
+                                <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                  เข้างาน • {latestIn.date} {latestIn.time}
+                                </span>
+                              </div>
+                            )}
+                            {latestOut && (
+                              <div>
+                                <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800">
+                                  ออกงาน • {latestOut.date} {latestOut.time}
+                                </span>
+                              </div>
+                            )}
+                            <div className="text-[10px] text-slate-500">
+                              สะสม: เข้า {attSummary?.checkInCount || 0} • ออก {attSummary?.checkOutCount || 0} ครั้ง
+                            </div>
                           </div>
                         ) : (
                           <span className="text-[10px] text-slate-400">ยังไม่มีประวัติลงเวลา</span>

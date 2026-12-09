@@ -118,13 +118,13 @@
       "account_locked": false,
       "login_attempt": 0,
       "password_changed": true,
-      "last_login": "2026-12-04T02:56:44.021Z",
+      "last_login": "2026-12-04T03:06:53.241Z",
       "last_logout": "",
       "created_at": "2026-11-04T01:31:07.973Z",
-      "updated_at": "2026-12-04T02:56:44.021Z",
+      "updated_at": "2026-12-04T03:06:53.241Z",
       "passwordDisabled": false,
-      "updatedAt": "2026-12-04T02:56:44.021Z",
-      "lastLoginAt": "2026-12-04T02:56:44.021Z",
+      "updatedAt": "2026-12-04T03:06:53.241Z",
+      "lastLoginAt": "2026-12-04T03:06:53.241Z",
       "lastLoginIp": "127.0.0.1",
       "lastLoginDevice": "Browser • Unknown OS",
       "permissions": [
@@ -143,7 +143,7 @@
       "fingerprintCount": 0,
       "biometricDevices": [],
       "passwordHash": "$2b$12$01Tg01izWStUGN5zdve67.2V8RSxctwpLB4IL45VcuNWdsUmpAp2i",
-      "refresh_token": "dfafe9e7b52f78da2362aaf9a856fba124353536fe4bc22f3e3b2fbd7ea992e8"
+      "refresh_token": "96058d57fef0a7300224e9874c28c0125ed9f77abccb00da6754ad3f654e8015"
     },
     {
       "assignedLocationName": "มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย)",
@@ -2546,7 +2546,7 @@
       "assignedLocationName": "มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย)",
       "employeeCode": "03",
       "phoneNumber": "094-781-0499",
-      "lastLoginAt": "2026-12-04T02:56:43.127Z",
+      "lastLoginAt": "2026-12-07T01:45:51.683Z",
       "lastLoginIp": "127.0.0.1",
       "lastLoginDevice": "Browser • Unknown OS",
       "passwordDisabled": false,
@@ -2554,9 +2554,9 @@
       "account_locked": false,
       "login_attempt": 0,
       "password_changed": true,
-      "updatedAt": "2026-12-04T02:56:43.127Z",
-      "updated_at": "2026-12-04T02:56:43.127Z",
-      "last_login": "2026-12-04T02:56:43.127Z",
+      "updatedAt": "2026-12-07T01:45:51.683Z",
+      "updated_at": "2026-12-07T01:45:51.683Z",
+      "last_login": "2026-12-07T01:45:51.683Z",
       "last_logout": "2026-12-02T02:01:53.360Z",
       "created_at": "2026-11-04T01:31:07.973Z",
       "permissions": [
@@ -2582,7 +2582,41 @@
       "fingerprintCount": 0,
       "biometricDevices": [],
       "passwordHash": "$2b$12$/R4q9JbQ7HpFv58iElEe1.t.uGHVQl7r4e5l68Y9c7LPYtkRX9AvC",
-      "refresh_token": "2a43cb1dd1892e57b0809ecb27dc3d094e381e745a3cffc85968a5d3588818dc"
+      "refresh_token": "9cc9794445664191adf2f22953ab133312485cf7a7dc7945a8d4dc90de52f6ea"
+    },
+    {
+      "id": "usr_1796607954100_0wjo",
+      "username": "e2e_emp_1796607953594",
+      "passwordHash": "$2b$12$jt4/TarwyAr5BxNtBJ8ev./Sb3TgxHCT6bOmEG6ft.z98a0DLQuQi",
+      "passwordDisabled": false,
+      "fullName": "E2E Temp Employee",
+      "role": "ROLE_EMPLOYEE",
+      "departmentId": "dep_accounting",
+      "departmentName": "บัญชี",
+      "position": "เจ้าหน้าที่ทดสอบ",
+      "assignedLocationId": "",
+      "assignedLocationName": "",
+      "phoneNumber": "",
+      "employeeCode": "EMP-598",
+      "status": "active",
+      "is_active": true,
+      "account_locked": false,
+      "login_attempt": 0,
+      "password_changed": true,
+      "passwordUpdatedAt": "2026-12-07T01:45:53.601Z",
+      "refresh_token": "67b65433459bdee35d6be094af75eb0d8c8af38d4310a52d39c0d5ff89370772",
+      "last_login": "2026-12-07T01:45:54.648Z",
+      "last_logout": "",
+      "startDate": "2026-12-07",
+      "membershipExpiryDate": "",
+      "documents": [],
+      "createdAt": "2026-12-07T01:45:53.601Z",
+      "created_at": "2026-12-07T01:45:53.601Z",
+      "updatedAt": "2026-12-07T01:45:54.648Z",
+      "updated_at": "2026-12-07T01:45:54.648Z",
+      "lastLoginAt": "2026-12-07T01:45:54.648Z",
+      "lastLoginIp": "127.0.0.1",
+      "lastLoginDevice": "Browser • Unknown OS"
     }
   ],
   "departments": [
@@ -2745,38 +2779,6 @@
     }
   ],
   "attendance": [
-    {
-      "id": "att_1796353004087_hcn8",
-      "clientRecordId": "att_1796353004087_hcn8",
-      "userId": "usr_004_bantitta",
-      "userName": "นางบัญทิตตา เตชอมรเลิศ",
-      "userRole": "ROLE_EMPLOYEE",
-      "departmentId": "dep_donation",
-      "departmentName": "บริจาค",
-      "type": "check_in",
-      "timestamp": "2026-12-04T02:56:44.086Z",
-      "date": "2026-12-04",
-      "time": "09:56:44",
-      "photo": "",
-      "latitude": 13.7563,
-      "longitude": 100.5018,
-      "locationName": "Office",
-      "address": "57/1 ซอยท้ายบ้าน 17, ตำบลปากน้ำ, เทศบาลนครสมุทรปราการ, อำเภอเมืองสมุทรปราการ, จังหวัดสมุทรปราการ 10290",
-      "workLocationId": "loc_bualuang_hq",
-      "workLocationName": "มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย)",
-      "isWithinGeofence": false,
-      "distanceFromLocationMeters": 22181,
-      "ipAddress": "127.0.0.1",
-      "deviceOs": "desktop",
-      "deviceInfo": "Browser • Unknown OS",
-      "userAgent": "node",
-      "qrVerificationCode": "ST-20261204-7B802B92",
-      "note": "E2E_TEST_EMP_CHECKIN",
-      "isOfflineRecord": false,
-      "lineNotificationStatus": "simulated",
-      "lineTargetDepartment": "บริจาค",
-      "updatedAt": "2026-12-04T02:56:44.087Z"
-    },
     {
       "latitude": 13.5781067,
       "deviceOs": "desktop",
@@ -3225,6 +3227,72 @@
   },
   "lineLogs": [
     {
+      "id": "log_1796607954873_lthde",
+      "timestamp": "2026-12-07T01:45:54.873Z",
+      "recipientDepartment": "บัญชี",
+      "tokenUsed": "โหมดจำลอง (ยังไม่ได้ใส่ Token)",
+      "type": "check_out",
+      "userName": "E2E Temp Employee (EMP-598)",
+      "message": "\n🔴 บันทึกเวลาออกงาน (Check-Out)\n👤 ผู้ลงเวลา: E2E Temp Employee (EMP-598)\n🏢 แผนก/กลุ่ม: บัญชี\n🏷️ สถานะ: 💼 พนักงาน\n⏰ เวลา (ประเทศไทย): วันจันทร์ที่ 7 ธันวาคม 2569 เวลา 08:45:54 น.\n📍 สถานที่: E2E Test Location\n🎯 จุดปฏิบัติงาน: มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย) (⚠️ อยู่นอกรัศมี 22181 ม.)\n🌐 พิกัด GPS: 13.756300, 100.501800\n🗺️ ดูแผนที่: https://www.google.com/maps?q=13.7563,100.5018",
+      "status": "simulated",
+      "responseDetails": "จำลองสำเร็จ (ใส่ Token ในเมนูตั้งค่า LINE หรือ แผนก เพื่อส่งเข้ากลุ่ม LINE จริง)"
+    },
+    {
+      "id": "log_1796607954723_jqauh",
+      "timestamp": "2026-12-07T01:45:54.723Z",
+      "recipientDepartment": "บัญชี",
+      "tokenUsed": "โหมดจำลอง (ยังไม่ได้ใส่ Token)",
+      "type": "check_in",
+      "userName": "E2E Temp Employee (EMP-598)",
+      "message": "\n🟢 บันทึกเวลาเข้างาน (Check-In)\n👤 ผู้ลงเวลา: E2E Temp Employee (EMP-598)\n🏢 แผนก/กลุ่ม: บัญชี\n🏷️ สถานะ: 💼 พนักงาน\n⏰ เวลา (ประเทศไทย): วันจันทร์ที่ 7 ธันวาคม 2569 เวลา 08:45:54 น.\n📍 สถานที่: E2E Test Location\n🎯 จุดปฏิบัติงาน: มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย) (⚠️ อยู่นอกรัศมี 22181 ม.)\n🌐 พิกัด GPS: 13.756300, 100.501800\n🗺️ ดูแผนที่: https://www.google.com/maps?q=13.7563,100.5018",
+      "status": "simulated",
+      "responseDetails": "จำลองสำเร็จ (ใส่ Token ในเมนูตั้งค่า LINE หรือ แผนก เพื่อส่งเข้ากลุ่ม LINE จริง)"
+    },
+    {
+      "id": "log_1796353613512_44ks8",
+      "timestamp": "2026-12-04T03:06:53.512Z",
+      "recipientDepartment": "บริจาค",
+      "tokenUsed": "โหมดจำลอง (ยังไม่ได้ใส่ Token)",
+      "type": "check_out",
+      "userName": "นางบัญทิตตา เตชอมรเลิศ (04)",
+      "message": "\n🔴 บันทึกเวลาออกงาน (Check-Out)\n👤 ผู้ลงเวลา: นางบัญทิตตา เตชอมรเลิศ (04)\n🏢 แผนก/กลุ่ม: บริจาค\n🏷️ สถานะ: 💼 พนักงาน\n⏰ เวลา (ประเทศไทย): วันศุกร์ที่ 4 ธันวาคม 2569 เวลา 10:06:53 น.\n📍 สถานที่: Office\n🎯 จุดปฏิบัติงาน: มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย) (⚠️ อยู่นอกรัศมี 22181 ม.)\n🌐 พิกัด GPS: 13.756300, 100.501800\n📝 หมายเหตุ/ภารกิจ: E2E_EMP_OUT\n🗺️ ดูแผนที่: https://www.google.com/maps?q=13.7563,100.5018",
+      "status": "simulated",
+      "responseDetails": "จำลองสำเร็จ (ใส่ Token ในเมนูตั้งค่า LINE หรือ แผนก เพื่อส่งเข้ากลุ่ม LINE จริง)"
+    },
+    {
+      "id": "log_1796353613365_3oe5t",
+      "timestamp": "2026-12-04T03:06:53.365Z",
+      "recipientDepartment": "บริจาค",
+      "tokenUsed": "โหมดจำลอง (ยังไม่ได้ใส่ Token)",
+      "type": "check_in",
+      "userName": "นางบัญทิตตา เตชอมรเลิศ (04)",
+      "message": "\n🟢 บันทึกเวลาเข้างาน (Check-In)\n👤 ผู้ลงเวลา: นางบัญทิตตา เตชอมรเลิศ (04)\n🏢 แผนก/กลุ่ม: บริจาค\n🏷️ สถานะ: 💼 พนักงาน\n⏰ เวลา (ประเทศไทย): วันศุกร์ที่ 4 ธันวาคม 2569 เวลา 10:06:53 น.\n📍 สถานที่: Office\n🎯 จุดปฏิบัติงาน: มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย) (⚠️ อยู่นอกรัศมี 22181 ม.)\n🌐 พิกัด GPS: 13.756300, 100.501800\n📝 หมายเหตุ/ภารกิจ: E2E_EMP_IN\n🗺️ ดูแผนที่: https://www.google.com/maps?q=13.7563,100.5018",
+      "status": "simulated",
+      "responseDetails": "จำลองสำเร็จ (ใส่ Token ในเมนูตั้งค่า LINE หรือ แผนก เพื่อส่งเข้ากลุ่ม LINE จริง)"
+    },
+    {
+      "id": "log_1796353612493_6aoh3",
+      "timestamp": "2026-12-04T03:06:52.493Z",
+      "recipientDepartment": "สังคมสงเคราะห์",
+      "tokenUsed": "โหมดจำลอง (ยังไม่ได้ใส่ Token)",
+      "type": "check_out",
+      "userName": "นายกริชพิพัฒน์ สลับทอง (03)",
+      "message": "\n🔴 บันทึกเวลาออกงาน (Check-Out)\n👤 ผู้ลงเวลา: นายกริชพิพัฒน์ สลับทอง (03)\n🏢 แผนก/กลุ่ม: สังคมสงเคราะห์\n🏷️ สถานะ: 👑 ผู้ดูแลระบบ\n⏰ เวลา (ประเทศไทย): วันศุกร์ที่ 4 ธันวาคม 2569 เวลา 10:06:52 น.\n📍 สถานที่: Office\n🎯 จุดปฏิบัติงาน: มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย) (⚠️ อยู่นอกรัศมี 22181 ม.)\n🌐 พิกัด GPS: 13.756300, 100.501800\n📝 หมายเหตุ/ภารกิจ: E2E_CHECKOUT\n🗺️ ดูแผนที่: https://www.google.com/maps?q=13.7563,100.5018",
+      "status": "simulated",
+      "responseDetails": "จำลองสำเร็จ (ใส่ Token ในเมนูตั้งค่า LINE หรือ แผนก เพื่อส่งเข้ากลุ่ม LINE จริง)"
+    },
+    {
+      "id": "log_1796353612346_maxdg",
+      "timestamp": "2026-12-04T03:06:52.346Z",
+      "recipientDepartment": "สังคมสงเคราะห์",
+      "tokenUsed": "โหมดจำลอง (ยังไม่ได้ใส่ Token)",
+      "type": "check_in",
+      "userName": "นายกริชพิพัฒน์ สลับทอง (03)",
+      "message": "\n🟢 บันทึกเวลาเข้างาน (Check-In)\n👤 ผู้ลงเวลา: นายกริชพิพัฒน์ สลับทอง (03)\n🏢 แผนก/กลุ่ม: สังคมสงเคราะห์\n🏷️ สถานะ: 👑 ผู้ดูแลระบบ\n⏰ เวลา (ประเทศไทย): วันศุกร์ที่ 4 ธันวาคม 2569 เวลา 10:06:52 น.\n📍 สถานที่: Office\n🎯 จุดปฏิบัติงาน: มูลนิธิร่วมกุศล สมุทรปราการ (ศูนย์วิทยุบัวหลวง กู้ชีพกู้ภัย) (⚠️ อยู่นอกรัศมี 22181 ม.)\n🌐 พิกัด GPS: 13.756300, 100.501800\n📝 หมายเหตุ/ภารกิจ: E2E_CHECKIN_NO_USERID\n🗺️ ดูแผนที่: https://www.google.com/maps?q=13.7563,100.5018",
+      "status": "simulated",
+      "responseDetails": "จำลองสำเร็จ (ใส่ Token ในเมนูตั้งค่า LINE หรือ แผนก เพื่อส่งเข้ากลุ่ม LINE จริง)"
+    },
+    {
       "id": "log_1796353004087_s0tmk",
       "timestamp": "2026-12-04T02:56:44.087Z",
       "recipientDepartment": "บริจาค",
@@ -3379,9 +3447,16 @@
       "att_1796287990557_b6vi": "2026-12-03T08:53:12.606Z",
       "att_1796287991507_eoxx": "2026-12-03T08:53:12.785Z",
       "att_1796287991649_1fv4": "2026-12-03T08:53:12.955Z",
-      "att_1796353003435_qpg2": "2026-12-04T02:56:44.403Z"
+      "att_1796353003435_qpg2": "2026-12-04T02:56:44.403Z",
+      "att_1796353004087_hcn8": "2026-12-04T02:56:44.587Z",
+      "att_1796353612345_w2u9": "2026-12-04T03:06:53.942Z",
+      "att_1796353612493_10ym": "2026-12-04T03:06:54.164Z",
+      "att_1796353613365_qv99": "2026-12-04T03:06:54.395Z",
+      "att_1796353613512_can5": "2026-12-04T03:06:54.597Z",
+      "att_1796607954723_2sby": "2026-12-07T01:45:55.376Z",
+      "att_1796607954873_ccjk": "2026-12-07T01:45:55.576Z"
     }
   },
   "authSchemaVersion": 5,
-  "lastSavedAt": "2026-12-04T02:56:44.403Z"
+  "lastSavedAt": "2026-12-07T01:45:55.576Z"
 }
